@@ -161,9 +161,18 @@ const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 
 const STATUS = {drafted: ['Drafted', ''], pushed: ['In Gmail drafts', 'good'], sent: ['Sent', 'good'], ready: ['Contact found', ''],
   scored: ['Good fit', ''], new: ['New', 'plain'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
-const SOURCE = {yc: 'YC companies, fully remote and hiring', hn: 'Hacker News "Who is hiring", remote posts',
-  funding: 'Funding news, last 7 days (site must mention remote)', jobs: 'Remote job boards (Remotive, RemoteOK)',
-  social: 'LinkedIn / X remote hiring posts'};
+const SOURCE = {
+  hn: 'Hacker News "Who is hiring", remote posts',
+  himalayas: 'Himalayas: entry-level remote jobs open to India',
+  jobicy: 'Jobicy: remote engineering jobs, APAC / worldwide',
+  wwr: 'We Work Remotely: programming jobs, anywhere',
+  jobs: 'Remotive and RemoteOK',
+  yc: 'YC companies, fully remote and hiring',
+  remotelist: 'Remote-first companies list (worldwide / APAC, any size)',
+  funding: 'Funding news, last 7 days (must show remote hiring)',
+  producthunt: 'Product Hunt launches this week (needs key; must show remote hiring)',
+  social: 'LinkedIn / X remote hiring posts (needs Serper key)',
+  reddit: 'Reddit hiring posts (needs Serper key)'};
 const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile', contacts: 'Find who to email',
   draft: 'Write the emails', push: 'Save drafts to Gmail automatically'};
 const CONF = {verified: ['verified', 'good'], found: ['found', ''], guess: ['guess', 'warn']};
@@ -302,7 +311,8 @@ async function refresh(forceLeads) {
     row(!!s.resume, 'Resume uploaded', 'Resume: upload your PDF below') +
     row(k.gmail, 'Gmail drafts', 'Gmail: set <code>GMAIL_ADDRESS</code> and <code>GMAIL_APP_PASSWORD</code>') +
     row(k.apollo, 'Apollo contact lookup', 'Apollo: set <code>APOLLO_API_KEY</code> for verified emails', true) +
-    row(k.search, 'Search API for LinkedIn / X posts', 'Search: set <code>SERPER_API_KEY</code> for LinkedIn / X posts', true);
+    row(k.search, 'Search API for LinkedIn / X / Reddit posts', 'Search: set <code>SERPER_API_KEY</code> for LinkedIn / X / Reddit posts', true) +
+    row(k.producthunt, 'Product Hunt launches', 'Product Hunt: set <code>PRODUCT_HUNT_TOKEN</code> for new launches', true);
   $('#resumename').textContent = s.resume ? `Current: ${s.resume}` : 'No resume uploaded.';
   if (!formsFilled) {
     formsFilled = true; fillRunForm(s);

@@ -55,9 +55,17 @@ def set_setting(key, value):
       (key, json.dumps(value)))
 
 
+def lead_key(lead):
+    return (lead.get("domain") or lead["name"]).strip().lower()
+
+
+def lead_exists(lead):
+    return bool(q("SELECT 1 FROM leads WHERE key=?", (lead_key(lead),)))
+
+
 def add_lead(lead):
     """Insert a discovered lead; returns True if it was new."""
-    key = (lead.get("domain") or lead["name"]).strip().lower()
+    key = lead_key(lead)
     now = time.time()
     cols = ["name", "domain", "website", "description", "location", "team_size",
             "source", "signal", "signal_url", "context"]

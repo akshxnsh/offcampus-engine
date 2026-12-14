@@ -38,7 +38,8 @@ def get_state():
     return {
         "keys": {"groq": bool(os.getenv("GROQ_API_KEY")),
                  "gmail": bool(os.getenv("GMAIL_ADDRESS") and os.getenv("GMAIL_APP_PASSWORD")),
-                 "apollo": bool(os.getenv("APOLLO_API_KEY")), "search": bool(os.getenv("SERPER_API_KEY"))},
+                 "apollo": bool(os.getenv("APOLLO_API_KEY")), "search": bool(os.getenv("SERPER_API_KEY")),
+                 "producthunt": bool(os.getenv("PRODUCT_HUNT_TOKEN"))},
         "resume": db.get_setting("resume_name"),
         "profile": db.get_setting("profile"),
         "prefs": pipeline.prefs(),

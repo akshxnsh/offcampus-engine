@@ -32,12 +32,29 @@ read or edit its email, switch recipient if needed, and press **Save to Gmail dr
 Remote roles only, any company size. A role is dropped when it is on-site, hybrid, or remote but limited to
 other countries (e.g. "Remote (US)").
 
-- **yc**: Y Combinator companies flagged as hiring that YC lists as fully remote
+Remote job boards (each post is a real open role):
 - **hn**: remote posts in the current Hacker News "Who is hiring?" thread (often includes a direct email)
-- **funding**: startups that raised pre-seed to Series B in the last 7 days (Google News), kept only if their
-  website or careers page mentions remote work
-- **jobs**: developer roles on Remotive and RemoteOK open to India / worldwide
-- **social**: LinkedIn and X remote hiring posts found through web search (needs `SERPER_API_KEY` to be reliable)
+- **himalayas**: Himalayas entry-level jobs that accept applicants in India
+- **jobicy**: Jobicy engineering jobs for APAC / anywhere
+- **wwr**: We Work Remotely programming jobs open "anywhere in the world"
+- **jobs**: Remotive and RemoteOK developer roles open to India / worldwide
+
+Companies to cold-email (may have no posted role):
+- **yc**: Y Combinator companies flagged as hiring that YC lists as fully remote
+- **remotelist**: the community [remoteintech/remote-jobs](https://github.com/remoteintech/remote-jobs) list of
+  fully-remote / remote-first companies hiring worldwide or in APAC
+- **funding**: startups that raised pre-seed to Series B in the last 7 days (Google News)
+- **producthunt**: tech products launched in the last 7 days (needs `PRODUCT_HUNT_TOKEN`)
+
+Hiring posts (need `SERPER_API_KEY`; Reddit blocks direct access):
+- **social**: LinkedIn and X remote hiring posts
+- **reddit**: r/forhire, r/remotejs, r/developersIndia and r/startups hiring posts
+
+### Careers-page check
+Every new lead's public job board (Greenhouse, Lever or Ashby) is read during discovery. Its open developer
+roles go into the lead so scoring and the email can mention a real role, and a remote junior role is shown in
+the lead's "why now". Funding and Product Hunt leads are kept only if their job board has a remote role open to
+India or their website says they work remotely.
 
 ## Who gets the email
 

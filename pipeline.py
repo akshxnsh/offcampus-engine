@@ -6,11 +6,12 @@ import json
 import threading
 import time
 
+import careers
 import contacts
 import db
 import gmail
 import llm
-from sources import SOURCES
+from sources import SOURCES, site_mentions_remote
 
 STAGES = ["discover", "score", "contacts", "draft", "push"]
 RESUME_PATH = db.DATA / "resume.pdf"
@@ -50,6 +51,22 @@ def build_profile(resume_text):
 
 # --- stages ------------------------------------------------------------------------------
 
+def check_careers(lead):
+    """Add the company's open developer roles to the lead. Returns False if it must prove it hires
+    remotely (funding / launch news) and neither its job board nor its website shows that."""
+    board, roles = careers.open_roles(lead)
+    remote_roles = [r for r in roles if r["remote_ok"]]
+    note = careers.describe(board, remote_roles or roles)
+    if note:
+        lead["context"] = f'{lead.get("context") or ""}\n\n{note}'
+    junior = next((r for r in remote_roles if r["junior"]), None)
+    if junior:
+        lead["signal"] = f'{lead["signal"]} · open remote role: {junior["title"]}'
+    if lead.get("needs_remote_proof"):
+        return bool(remote_roles) or (bool(lead.get("domain")) and site_mentions_remote(lead["domain"]))
+    return True
+
+
 def discover(profile, sources):
     cap = prefs()["per_source"]
     for name in sources:
@@ -61,12 +78,18 @@ def discover(profile, sources):
         except Exception as e:
             log(f"  {name} failed: {e}")
             continue
-        added = 0
+        added = dropped = 0
         for lead in candidates:
             if added >= cap:
                 break
+            if db.lead_exists(lead):
+                continue
+            if not check_careers(lead):
+                dropped += 1
+                continue
             added += db.add_lead(lead)
-        log(f"  {added} new leads (from {len(candidates)} candidates)")
+        note = f", {dropped} dropped for no sign of remote hiring" if dropped else ""
+        log(f"  {added} new leads (from {len(candidates)} candidates{note})")
 
 
 SCORE_PROMPT = """You screen companies for a job seeker who is a fresher (new graduate) developer looking for

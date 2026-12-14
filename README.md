@@ -29,11 +29,15 @@ read or edit its email, switch recipient if needed, and press **Save to Gmail dr
 
 ## Sources
 
-- **yc**: Y Combinator companies flagged as hiring, India-based or remote-friendly
-- **hn**: the current Hacker News "Who is hiring?" thread (often includes a direct email)
-- **funding**: startups that raised pre-seed to Series B in the last 7 days (Google News)
+Remote roles only, any company size. A role is dropped when it is on-site, hybrid, or remote but limited to
+other countries (e.g. "Remote (US)").
+
+- **yc**: Y Combinator companies flagged as hiring that YC lists as fully remote
+- **hn**: remote posts in the current Hacker News "Who is hiring?" thread (often includes a direct email)
+- **funding**: startups that raised pre-seed to Series B in the last 7 days (Google News), kept only if their
+  website or careers page mentions remote work
 - **jobs**: developer roles on Remotive and RemoteOK open to India / worldwide
-- **social**: LinkedIn and X hiring posts found through web search (needs `SERPER_API_KEY` to be reliable)
+- **social**: LinkedIn and X remote hiring posts found through web search (needs `SERPER_API_KEY` to be reliable)
 
 ## Who gets the email
 

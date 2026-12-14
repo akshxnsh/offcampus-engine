@@ -26,14 +26,29 @@ JUNIOR_RE = re.compile(r"\b(intern(ship)?s?|junior|new[- ]grads?|entry[- ]level|
                        r"freshers?|trainee|sde[- ]?1|0-[12] years?)\b", re.I)
 DEV_RE = re.compile(r"\b(engineer|developer|software|sde|backend|front-?end|full-?stack|programmer|devops|"
                     r"machine learning)\b", re.I)
-SENIOR_RE =re.compile(r"\b(senior|sr|staff|principal|lead|head|director|manager|vp|architect)\b", re.I)
+SENIOR_RE = re.compile(r"\b(senior|sr|staff|principal|lead|head|director|manager|vp|architect)\b", re.I)
 # hosts that are job boards / link tools / app hosting, never the company's own site
 NOT_COMPANY_RE = re.compile(
     r"(^|\.)(lever\.co|greenhouse\.io|ashbyhq\.com|workable\.com|linkedin\.com|notion\.site|notion\.so|google\.com|"
     r"forms\.gle|bit\.ly|github\.com|github\.io|vercel\.app|wellfound\.com|angel\.co|ycombinator\.com|"
     r"workatastartup\.com|gem\.com|rippling\.com|breezy\.hr|bamboohr\.com|smartrecruiters\.com|teamtailor\.com|"
     r"recruitee\.com|myworkdayjobs\.com|x\.com|twitter\.com)$")
-INDIA_OK_RE = re.compile(r"india|worldwide|anywhere|global|asia|apac|remote", re.I)
+# --- remote-only filtering: the candidate works remotely from India --------------------------
+REMOTE_RE = re.compile(r"\bremote\b", re.I)
+NOT_REMOTE_RE = re.compile(r"\b(no|not|non)[- ]remote\b|\bremote\s+not\s+(possible|available)", re.I)
+# "Remote (US)", "Remote - Europe", "remote, US only": remote but closed to someone in India
+_ELSEWHERE = (r"us|usa|u\.s\.?|united states|uk|u\.k\.|eu|europe|european|canada|north america|americas|latam|"
+              r"emea|germany|france|spain|brazil|mexico|australia|est|pst|cet")
+RESTRICTED_RE = re.compile(rf"remote\W{{0,4}}({_ELSEWHERE})\b|\b({_ELSEWHERE})\W{{0,3}}(only\W{{0,3}})?remote", re.I)
+OPEN_TO_INDIA_RE = re.compile(r"\b(india|worldwide|anywhere|global(ly)?|apac|asia|international|any (country|location))\b",
+                              re.I)
+
+
+def remote_from_india(text):
+    """True when `text` describes a remote role someone in India can take."""
+    if not REMOTE_RE.search(text or "") or NOT_REMOTE_RE.search(text):
+        return False
+    return not RESTRICTED_RE.search(text) or bool(OPEN_TO_INDIA_RE.search(text))
 
 
 def text_of(markup):
@@ -117,6 +132,18 @@ def search(query, n=10, recent=False):
         return []
 
 
+def site_mentions_remote(domain):
+    """Does the company's homepage, careers or jobs page say it works remotely?"""
+    for path in ("", "/careers", "/jobs"):
+        try:
+            r = http.get(f"https://{domain}{path}", timeout=8)
+            if r.status_code == 200 and remote_from_india(text_of(r.text)):
+                return True
+        except Exception:
+            pass
+    return False
+
+
 # --- YC directory: companies flagged as hiring ---------------------------------------------
 
 def yc(profile, log):
@@ -124,7 +151,8 @@ def yc(profile, log):
     ranked = []
     for c in data:
         where = " ".join(c.get("regions") or []) + " " + (c.get("all_locations") or "")
-        if c.get("status") != "Active" or (c.get("team_size") or 0) > 300 or not INDIA_OK_RE.search(where):
+        # any team size; only companies YC lists as fully remote ("Partly Remote" is hybrid)
+        if c.get("status") != "Active" or "Fully Remote" not in (c.get("regions") or []):
             continue
         text = f'{c["one_liner"]} {c["long_description"]} {" ".join(c.get("tags") or [])}'
         score = keyword_hits(text, profile) + (3 if "india" in where.lower() else 0)
@@ -153,7 +181,7 @@ def hn(profile, log):
         raw = html.unescape(h.get("comment_text") or "")  # hrefs arrive entity-encoded
         text = text_of(raw)
         head = text_of(raw.split("<p>")[0])
-        if "|" not in head or not INDIA_OK_RE.search(text):
+        if "|" not in head or not remote_from_india(head):  # the first line carries the location
             continue
         junior = bool(JUNIOR_RE.search(text))
         emails = list(dict.fromkeys(EMAIL_RE.findall(text)))
@@ -219,6 +247,9 @@ def funding(profile, log):
         if not name:
             continue
         domain = resolve_domain(name, hint=str(it.get("what") or ""))
+        # news does not say whether they hire remotely, so their own site has to
+        if not domain or not site_mentions_remote(domain):
+            continue
         leads.append({
             "name": name, "domain": domain, "website": f"https://{domain}" if domain else None,
             "description": it.get("what"), "location": None, "team_size": None,
@@ -247,7 +278,10 @@ def jobs(profile, log):
 
     ranked = []
     for company, title, location, url, desc in posts:
-        if not DEV_RE.search(title) or SENIOR_RE.search(title) or (location and not INDIA_OK_RE.search(location)):
+        # every post here is remote; the location field says which countries may apply
+        open_to_india = not location or OPEN_TO_INDIA_RE.search(location) \
+            or location.strip().lower() in {"remote", "anywhere"}
+        if not DEV_RE.search(title) or SENIOR_RE.search(title) or not open_to_india:
             continue
         score = bool(JUNIOR_RE.search(title)) * 3 + keyword_hits(f"{title} {desc}", profile)
         ranked.append((score, {
@@ -267,9 +301,9 @@ def jobs(profile, log):
 
 def social(profile, log):
     roles = (profile.get("target_roles") or ["software engineer"])[:3]
-    queries = [f'site:linkedin.com/posts "hiring" "{r}" (fresher OR intern OR "0-1 years") (resume OR email)'
+    queries = [f'site:linkedin.com/posts "hiring" "remote" "{r}" (fresher OR intern OR "0-1 years") (resume OR email)'
                for r in roles]
-    queries.append(f'(site:x.com OR site:twitter.com) "hiring" "{roles[0]}" (intern OR fresher OR "new grad") startup')
+    queries.append(f'(site:x.com OR site:twitter.com) "hiring" "remote" "{roles[0]}" (intern OR fresher OR "new grad")')
     results = {}
     for query in queries:
         for r in search(query, 10, recent=True):
@@ -280,8 +314,9 @@ def social(profile, log):
         return []
     out = llm.chat_json(
         "These are search results for social posts about hiring. Extract only posts where a specific startup or "
-        "company is hiring developers (interns, freshers or junior roles preferred). Skip job aggregators, staffing "
-        "agencies, courses and posts by job seekers. Use only what the text says; leave a field empty if absent. "
+        "company is hiring developers for REMOTE work (interns, freshers or junior roles preferred). Skip on-site or "
+        "hybrid roles, remote roles limited to countries other than India, job aggregators, staffing agencies, "
+        "courses and posts by job seekers. Use only what the text says; leave a field empty if absent. "
         'Return JSON: {"items":[{"i":<result number>,"company":"<name>","role":"<role>",'
         '"poster":"<person who posted>","email":"<email in the text>"}]}',
         "\n".join(f'{i}. {r["title"]} :: {r["snippet"]}' for i, r in enumerate(results)),

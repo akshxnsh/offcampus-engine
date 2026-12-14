@@ -70,14 +70,15 @@ def discover(profile, sources):
 
 
 SCORE_PROMPT = """You screen companies for a job seeker who is a fresher (new graduate) developer looking for
-internships or entry-level roles, based in India (open to India-based or remote roles).
+internships or entry-level roles. They live in India and want REMOTE work only.
 
 Candidate: {profile}
 
-For each company give "fit" 0-100: how worthwhile a cold email is. High when the company is a real startup, its work
-overlaps the candidate's skills, it is small or recently funded or actively hiring (so it can take a junior), and the
-role could be done from India. Low for staffing agencies, job seekers' own posts, non-software businesses, roles
-restricted to other countries, or senior-only hiring with no overlap.
+For each company give "fit" 0-100: how worthwhile a cold email is. Company size does not matter: a 2-person startup
+and a large company can both score high. High when the company works remotely and could hire someone in India, its
+work overlaps the candidate's skills, and it is recently funded or actively hiring. Low for on-site or hybrid roles,
+remote roles restricted to other countries or time zones far from India, staffing agencies, job seekers' own posts,
+non-software businesses, or senior-only hiring with no overlap.
 Also give "role": the most plausible role to ask for, and "reason": one short sentence.
 Return JSON: {{"items":[{{"id":<id>,"fit":<0-100>,"role":"","reason":""}}]}}"""
 

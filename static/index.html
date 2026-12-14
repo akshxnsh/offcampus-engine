@@ -161,8 +161,9 @@ const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 
 const STATUS = {drafted: ['Drafted', ''], pushed: ['In Gmail drafts', 'good'], sent: ['Sent', 'good'], ready: ['Contact found', ''],
   scored: ['Good fit', ''], new: ['New', 'plain'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
-const SOURCE = {yc: 'YC companies marked as hiring', hn: 'Hacker News "Who is hiring"', funding: 'Funding news, last 7 days',
-  jobs: 'Remote job boards (Remotive, RemoteOK)', social: 'LinkedIn / X hiring posts'};
+const SOURCE = {yc: 'YC companies, fully remote and hiring', hn: 'Hacker News "Who is hiring", remote posts',
+  funding: 'Funding news, last 7 days (site must mention remote)', jobs: 'Remote job boards (Remotive, RemoteOK)',
+  social: 'LinkedIn / X remote hiring posts'};
 const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile', contacts: 'Find who to email',
   draft: 'Write the emails', push: 'Save drafts to Gmail automatically'};
 const CONF = {verified: ['verified', 'good'], found: ['found', ''], guess: ['guess', 'warn']};

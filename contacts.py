@@ -73,15 +73,34 @@ def yc_founders(yc_url):
         return []
 
 
+INVISIBLE_RE = re.compile(r"[​-‏‪-‮⁠﻿]")
+FORMER_RE = re.compile(r"\b(former|ex-|previously|past)\b", re.I)
+
+
 def linkedin_founders(company):
-    """Founder names from LinkedIn result titles like 'Jane Doe - Co-Founder - Acme | LinkedIn'."""
+    """Founder names from LinkedIn result titles like 'Jane Doe - Co-Founder - Acme | LinkedIn'.
+    The company must appear in the role part of the title, so people at other companies are not picked."""
     people = []
+    core = re.sub(r"[^a-z0-9]", "", company.lower())
     for r in search(f'"{company}" founder OR CEO OR CTO site:linkedin.com/in', 6):
-        m = re.match(r"^([^-–|]{3,40}?)\s*[-–]\s*(.+?)(\s*\|\s*LinkedIn)?$", r["title"])
-        if m and "linkedin.com/in" in r["url"] and company.lower() in (r["title"] + r["snippet"]).lower() \
-                and FOUNDER_RE.search(m.group(2)):
-            people.append({"name": m.group(1).strip(), "title": m.group(2).strip()[:60]})
+        title = INVISIBLE_RE.sub("", r["title"])
+        m = re.match(r"^([^-–|]{3,40}?)\s*[-–]\s*(.+?)(\s*\|\s*LinkedIn)?$", title)
+        if not m or "linkedin.com/in" not in r["url"]:
+            continue
+        role = m.group(2)
+        if core and core in re.sub(r"[^a-z0-9]", "", role.lower()) and FOUNDER_RE.search(role) \
+                and not FORMER_RE.search(role):
+            people.append({"name": m.group(1).strip(), "title": role.strip()[:60]})
     return people[:3]
+
+
+def first_name(full_name):
+    """'T. Patrick Walsh' -> 'patrick'; returns '' when no usable first name."""
+    for token in INVISIBLE_RE.sub("", full_name).split():
+        token = re.sub(r"[^a-z]", "", token.lower())
+        if len(token) >= 2:
+            return token
+    return ""
 
 
 # --- Apollo, free plan: company facts and job postings (each call costs 1 credit) ----------
@@ -169,14 +188,18 @@ def find(lead, log):
     extra["context"] = "\n\n".join(n for n in notes if n)
     size = lead.get("team_size") or extra["team_size"] or 15  # still unknown: assume a small startup
 
-    # founders for small/mid companies, or as a last resort when nothing else turned up
-    if (size <= 200 and not any(c["conf"] == "verified" for c in contacts)) or not contacts:
+    # Guess founder addresses only at companies of up to 200 people. At larger companies a guessed
+    # CEO address is pointless: use a published inbox or apply through the listed role instead.
+    if size <= 200:
         people = yc_founders(lead["signal_url"]) if lead.get("source") == "yc" else linkedin_founders(lead["name"])
         if people and has_mx(domain):
             for p in people:
-                first = re.sub(r"[^a-z]", "", p["name"].split()[0].lower())
+                first = first_name(p["name"])
                 if first:
-                    contacts.append({**p, "email": f"{first}@{domain}", "conf": "guess", "src": "pattern"})
+                    contacts.append({**p, "name": INVISIBLE_RE.sub("", p["name"]).strip(),
+                                     "email": f"{first}@{domain}", "conf": "guess", "src": "pattern"})
+    elif not contacts:
+        log(f"  {size} people and no published hiring inbox: apply through the role link instead")
 
     unique = {}
     for c in sorted(contacts, key=lambda c: rank(c, size), reverse=True):

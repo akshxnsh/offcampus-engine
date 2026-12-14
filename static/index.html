@@ -160,7 +160,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 
 const STATUS = {drafted: ['Drafted', ''], pushed: ['In Gmail drafts', 'good'], sent: ['Sent', 'good'], ready: ['Contact found', ''],
-  scored: ['Good fit', ''], new: ['New', 'plain'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
+  scored: ['Good fit', ''], new: ['New', 'plain'], apply: ['Apply via role link', 'warn'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
 const SOURCE = {
   hn: 'Hacker News "Who is hiring", remote posts',
   himalayas: 'Himalayas: entry-level remote jobs open to India',

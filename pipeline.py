@@ -3,6 +3,7 @@
 Runs in a background thread; the UI polls `state` for progress.
 """
 import json
+import re
 import threading
 import time
 
@@ -102,7 +103,8 @@ and a large company can both score high. High when the company works remotely an
 work overlaps the candidate's skills, and it is recently funded or actively hiring. Low for on-site or hybrid roles,
 remote roles restricted to other countries or time zones far from India, staffing agencies, job seekers' own posts,
 non-software businesses, or senior-only hiring with no overlap.
-Also give "role": the most plausible role to ask for, and "reason": one short sentence.
+Also give "role": the role to ask for. Use an open developer role named in the company text if one suits a
+fresher, otherwise one of the candidate's target_roles. Never invent a role title. And "reason": one short sentence.
 Return JSON: {{"items":[{{"id":<id>,"fit":<0-100>,"role":"","reason":""}}]}}"""
 
 
@@ -133,7 +135,9 @@ def find_contacts(profile):
     for i, lead in enumerate(todo, 1):
         log(f"Contacts {i}/{len(todo)}: {lead['name']}")
         found, extra = contacts.find(lead, log)
-        fields = {"contacts": found, "status": "ready" if found else "nocontact"}
+        big = (lead["team_size"] or extra["team_size"] or 0) > 200
+        # large companies with no published inbox: apply through the role link rather than cold email
+        fields = {"contacts": found, "status": "ready" if found else "apply" if big else "nocontact"}
         if extra["context"]:
             fields["context"] = f'{lead["context"] or ""}\n\n{extra["context"]}'
         if extra["team_size"]:
@@ -149,19 +153,22 @@ DRAFT_PROMPT = """You write cold emails for a fresher developer asking startups 
 email must read as if one person wrote it for this one company, not a template.
 
 Rules:
-- Body is 80-120 words. Plain text, short paragraphs. No bullet points, no bold, no emojis, no em dashes.
-- First line: a specific, concrete observation about THIS company taken from the company facts (what they build, a
-  recent raise, a launch, their hiring post). Never open with "I hope this email finds you well", "My name is",
-  or flattery like "I am impressed by".
+- Body is 70-110 words. Plain text, short paragraphs. No bullet points, no bold, no emojis, no em dashes.
+- First line: a specific, concrete observation about THIS company that is stated in the company facts (what they
+  build, who uses it, a raise, an open role, their hiring post). Restate it plainly. Never call anything "recent",
+  "new", "just announced" or "latest" unless the facts give a date for it. Never open with "I hope this email finds
+  you well", "My name is", or flattery like "I am impressed by".
 - Then one or two sentences with the candidate's single most relevant proof: the project or experience that maps
   to what this company does, with a concrete number if the profile has one. Do not list skills or summarise the resume.
 - Then one sentence on what the candidate could help with there, tied to the company's actual work.
-- The ask: low pressure and specific. Open to an internship or entry-level role (name the role), happy to do a
-  small trial task or a 15-minute call. Say the resume is attached.
-- Sign off with the candidate's name, then one line of contact details (phone, LinkedIn, GitHub) that exist in the profile.
-- Use ONLY facts from the candidate profile and the company facts. Never invent metrics, mutual connections,
-  having used their product, or news.
-- Greeting: "Hi <first name>," when a recipient name is given, otherwise "Hi <Company> team,".
+- The ask: low pressure and specific. Name the role exactly as role_to_ask_for gives it (or an open developer role
+  listed in the facts), and say internship or entry-level. Happy to do a small trial task or a 15-minute call. Say the
+  resume is attached.
+- End the body with the ask. Do NOT write a sign-off, the candidate's name, or any contact details or links: they are
+  added automatically.
+- Use ONLY facts from the candidate profile and the company facts. Never invent metrics, products, features,
+  mutual connections, having used their product, news, URLs or profile links.
+- Do NOT write a greeting line; it is added automatically. Separate paragraphs with a blank line.
 - To a founder/CEO/CTO write as a builder to a builder. To HR or a careers inbox be a little more formal and name the role clearly.
 - Subject: under 8 words, specific to this company, natural case, not clickbait, not "Application for ...".
 - Banned words: passionate, synergy, leverage, esteemed, delve, thrilled, excited.
@@ -179,8 +186,40 @@ def write_draft(lead, profile):
         "extra_instructions_from_candidate": prefs()["notes"],
     }
     out = llm.chat_json(DRAFT_PROMPT, json.dumps(facts), model=llm.SMART, max_tokens=1500, temperature=0.7, log=log)
-    db.update_lead(lead["id"], subject=out["subject"], body=out["body"], status="drafted")
-    return out
+    subject, body = plain(out["subject"]), finish_body(out["body"], profile)
+    body = f"{greeting(lead)}\n\n{body}"
+    db.update_lead(lead["id"], subject=subject, body=body, status="drafted")
+    return {"subject": subject, "body": body}
+
+
+def plain(text):
+    """Swap typographic characters that render badly in plain-text email for ASCII ones."""
+    for a, b in {"‑": "-", "‐": "-", "–": "-", "—": ", ", "‘": "'", "’": "'",
+                 "“": '"', "”": '"', " ": " ", " ": " ", "‏": "", "‎": ""}.items():
+        text = text.replace(a, b)
+    return text.strip()
+
+
+def greeting(lead):
+    first = contacts.first_name(lead.get("to_name") or "")
+    return f"Hi {first.title()}," if first else f'Hi {lead["name"]} team,'
+
+
+GREETING_RE = re.compile(r"^(hi|hello|hey|dear)\b[^\n]*,\s*$", re.I)
+SIGNOFF_RE = re.compile(r"^(best|regards|thanks|thank you|cheers|sincerely|warm regards|kind regards)\b.*$", re.I)
+
+
+def finish_body(body, profile):
+    """Drop any sign-off or contact lines the model wrote, then add a signature built only from the profile."""
+    name = (profile.get("name") or "").strip()
+    lines = plain(body).splitlines()
+    while lines and (not lines[0].strip() or GREETING_RE.match(lines[0].strip())):
+        lines.pop(0)  # the greeting is added separately
+    while lines and (not lines[-1].strip() or SIGNOFF_RE.match(lines[-1].strip())
+                     or (name and name.lower() in lines[-1].lower()) or re.search(r"https?://|\.com/|\+\d", lines[-1])):
+        lines.pop()
+    contact = " | ".join(v for v in (profile.get(k) for k in ("phone", "linkedin", "github", "portfolio")) if v)
+    return "\n".join(lines).rstrip() + "\n\n" + "\n".join(x for x in (name, contact) if x)
 
 
 def draft(profile):

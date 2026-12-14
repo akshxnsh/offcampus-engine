@@ -310,7 +310,7 @@ async function refresh(forceLeads) {
     row(k.groq, 'Groq API key', 'Groq API key: set <code>GROQ_API_KEY</code>') +
     row(!!s.resume, 'Resume uploaded', 'Resume: upload your PDF below') +
     row(k.gmail, 'Gmail drafts', 'Gmail: set <code>GMAIL_ADDRESS</code> and <code>GMAIL_APP_PASSWORD</code>') +
-    row(k.apollo, 'Apollo contact lookup', 'Apollo: set <code>APOLLO_API_KEY</code> for verified emails', true) +
+    row(k.apollo, 'Apollo company size and open roles', 'Apollo: set <code>APOLLO_API_KEY</code> for company size and open roles', true) +
     row(k.search, 'Search API for LinkedIn / X / Reddit posts', 'Search: set <code>SERPER_API_KEY</code> for LinkedIn / X / Reddit posts', true) +
     row(k.producthunt, 'Product Hunt launches', 'Product Hunt: set <code>PRODUCT_HUNT_TOKEN</code> for new launches', true);
   $('#resumename').textContent = s.resume ? `Current: ${s.resume}` : 'No resume uploaded.';

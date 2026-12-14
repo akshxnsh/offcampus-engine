@@ -132,10 +132,12 @@ def find_contacts(profile):
     todo = db.leads("status='scored'")
     for i, lead in enumerate(todo, 1):
         log(f"Contacts {i}/{len(todo)}: {lead['name']}")
-        found, homepage = contacts.find(lead, log)
+        found, extra = contacts.find(lead, log)
         fields = {"contacts": found, "status": "ready" if found else "nocontact"}
-        if homepage:
-            fields["context"] = f'{lead["context"] or ""}\n\nFrom their website: {homepage}'
+        if extra["context"]:
+            fields["context"] = f'{lead["context"] or ""}\n\n{extra["context"]}'
+        if extra["team_size"]:
+            fields["team_size"] = extra["team_size"]
         if found:
             best = found[0]
             fields.update(to_name=best["name"], to_title=best["title"], to_email=best["email"], to_conf=best["conf"])

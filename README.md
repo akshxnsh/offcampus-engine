@@ -10,7 +10,9 @@ resume attached. You review and press Send in Gmail. Nothing is ever sent automa
    - `GROQ_API_KEY` from https://console.groq.com/keys
    - `GMAIL_ADDRESS` and `GMAIL_APP_PASSWORD` for the account you send outreach from
      (create the app password at https://myaccount.google.com/apppasswords; 2-Step Verification must be on)
-   - optional `APOLLO_API_KEY` (verified founder / HR emails) and `SERPER_API_KEY` (LinkedIn / X post search)
+   - optional `APOLLO_API_KEY` (free plan: company headcount and open roles, capped at 70 credits a month;
+     Apollo's email reveal is paid-only), `SERPER_API_KEY` (LinkedIn / X / Reddit post search) and
+     `PRODUCT_HUNT_TOKEN` (this week's launches)
 2. Double-click `run.bat` (or run `.venv\Scripts\python -m uvicorn app:app --port 8765`) and open http://localhost:8765
 3. In **Profile & setup**, upload your resume PDF. Review the generated profile; emails only use facts from it.
 
@@ -23,7 +25,7 @@ read or edit its email, switch recipient if needed, and press **Save to Gmail dr
 |---|---|---|
 | Find new startups | Pulls candidates from the sources below, keeps ones not seen before | 1 small call each for funding news and social posts |
 | Score fit | Rates each company 0-100 against your profile, 8 companies per call | fast model |
-| Find who to email | Hiring-post emails, company website, YC founder pages, Apollo, then `first@domain` guesses | none |
+| Find who to email | Hiring-post emails, company website, YC founder pages or LinkedIn, then `first@domain` guesses; Apollo headcount picks founder vs HR | none |
 | Write the emails | One 80-120 word email per company | smart model, about 2K tokens each |
 | Save drafts to Gmail | IMAP append to Drafts with the resume attached | none |
 
@@ -60,7 +62,7 @@ India or their website says they work remotely.
 
 Up to 30 people: founder / CEO / CTO. 31-200: engineering lead, then founder or HR. Larger: HR / talent.
 An address published in a hiring post always wins. Every recipient carries a confidence label:
-`verified` (Apollo), `found` (published somewhere), or `guess` (name pattern, may bounce).
+`found` (published somewhere) or `guess` (name pattern, may bounce).
 
 ## Groq limits
 

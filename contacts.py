@@ -1,8 +1,9 @@
 """Find who to email at a company, and pick the best recipient for its size.
 
 Sources, in order: emails already in the hiring post, the company website, YC founder
-listings, Apollo (if APOLLO_API_KEY is set), a LinkedIn search for founders, and finally a
-first-name@domain guess (labelled "guess") when the domain accepts mail.
+listings or a LinkedIn search for founders, and finally a first-name@domain guess (labelled
+"guess") when the domain accepts mail. Apollo (if APOLLO_API_KEY is set) supplies the headcount
+that decides who to email, plus open roles.
 """
 import html
 import json
@@ -12,7 +13,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import dns.resolver
 
-from sources import EMAIL_RE, http, search, text_of
+import db
+from sources import DEV_RE, EMAIL_RE, http, search, text_of
 
 HIRING_INBOX = {"careers", "career", "jobs", "job", "hr", "hiring", "talent", "recruiting", "recruitment",
                 "people", "join", "work", "founders", "founder"}
@@ -82,36 +84,56 @@ def linkedin_founders(company):
     return people[:3]
 
 
-def apollo(domain, want_hr, log):
-    """One enriched contact from Apollo (search is free; revealing the email costs 1 credit)."""
+# --- Apollo, free plan: company facts and job postings (each call costs 1 credit) ----------
+# People search and email reveal are paid-only, so Apollo supplies headcount (which decides who to
+# email) and the company's open roles from any careers site. A monthly cap protects the free credits.
+
+APOLLO = "https://api.apollo.io/api/v1"
+
+
+def _apollo_get(path, params, log):
     global _apollo_off
     key = os.getenv("APOLLO_API_KEY")
     if not key or _apollo_off:
-        return []
-    headers = {"x-api-key": key, "accept": "application/json"}
-    params = [("q_organization_domains_list[]", domain), ("per_page", 5)]
-    params += [("person_titles[]", t) for t in ("recruiter", "talent acquisition", "human resources", "people operations")] \
-        if want_hr else [("person_seniorities[]", s) for s in ("founder", "owner", "c_suite")]
+        return None
+    month = __import__("time").strftime("%Y-%m")
+    used = db.get_setting("apollo_credits") or {}
+    used = used if used.get("month") == month else {"month": month, "used": 0}
+    if used["used"] >= int(os.getenv("APOLLO_MONTHLY_CREDITS", "70")):
+        if not _apollo_off:
+            log("  Apollo monthly credit cap reached; skipping Apollo until next month.")
+        _apollo_off = True
+        return None
     try:
-        r = http.post("https://api.apollo.io/api/v1/mixed_people/api_search", params=params, headers=headers)
-        if r.status_code in (401, 403):
-            _apollo_off = True
-            log(f"  Apollo refused the request ({r.status_code}): {r.text[:160]}. Skipping Apollo for this run.")
-            return []
-        r.raise_for_status()
-        people = [p for p in r.json().get("people", []) if p.get("has_email", True)]
-        if not people:
-            return []
-        r = http.post("https://api.apollo.io/api/v1/people/match", params={"id": people[0]["id"]}, headers=headers)
-        r.raise_for_status()
-        p = r.json().get("person") or {}
-        if not p.get("email") or "email_not_unlocked" in p["email"]:
-            return []
-        return [{"name": p.get("name") or "", "title": p.get("title") or "", "email": p["email"],
-                 "conf": "verified" if p.get("email_status") == "verified" else "found", "src": "apollo"}]
+        r = http.get(f"{APOLLO}{path}", params=params, headers={"x-api-key": key, "accept": "application/json"})
     except Exception as e:
         log(f"  Apollo error: {e}")
-        return []
+        return None
+    used["used"] += 1
+    db.set_setting("apollo_credits", used)
+    if r.status_code in (401, 403, 429):
+        _apollo_off = True
+        log(f"  Apollo refused the request ({r.status_code}); skipping Apollo for this run.")
+        return None
+    return r.json() if r.status_code == 200 else None
+
+
+def apollo_company(domain, log, want_jobs=True):
+    """Returns (headcount or None, note for the lead's context)."""
+    data = _apollo_get("/organizations/enrich", {"domain": domain}, log)
+    org = (data or {}).get("organization") or {}
+    if not org:
+        return None, ""
+    size = org.get("estimated_num_employees")
+    facts = [f"{size} employees" if size else "", f'founded {org["founded_year"]}' if org.get("founded_year") else "",
+             ", ".join(x for x in (org.get("city"), org.get("country")) if x)]
+    note = "Company facts (Apollo): " + "; ".join(f for f in facts if f)
+    jobs = (_apollo_get(f'/organizations/{org["id"]}/job_postings', {"per_page": 25}, log) or {}) \
+        .get("organization_job_postings") or [] if want_jobs else []
+    titles = [j["title"] for j in jobs if DEV_RE.search(j.get("title") or "")][:6]
+    if titles:
+        note += f'. Open developer roles: {"; ".join(titles)}'
+    return size, note
 
 
 def rank(contact, size):
@@ -130,14 +152,22 @@ def rank(contact, size):
 
 
 def find(lead, log):
-    """Returns (contacts sorted best-first, extra context from the homepage)."""
-    domain, size = lead.get("domain"), lead.get("team_size") or 15  # unknown size: assume small startup
+    """Returns (contacts sorted best-first, extra) where extra has 'context' text and 'team_size' if learned."""
+    domain = lead.get("domain")
     contacts = list(lead.get("contacts") or [])
+    extra = {"context": "", "team_size": None}
     if not domain:
-        return contacts, ""
+        return contacts, extra
     site_contacts, homepage = from_website(domain)
     contacts += site_contacts
-    contacts += apollo(domain, want_hr=size > 200, log=log)
+    notes = [f"From their website: {homepage}"] if homepage else []
+    if not lead.get("team_size"):
+        # the job-board check may already have listed the roles; then save the second credit
+        have_roles = "Open developer roles" in (lead.get("context") or "")
+        extra["team_size"], note = apollo_company(domain, log, want_jobs=not have_roles)
+        notes.append(note)
+    extra["context"] = "\n\n".join(n for n in notes if n)
+    size = lead.get("team_size") or extra["team_size"] or 15  # still unknown: assume a small startup
 
     # founders for small/mid companies, or as a last resort when nothing else turned up
     if (size <= 200 and not any(c["conf"] == "verified" for c in contacts)) or not contacts:
@@ -151,4 +181,4 @@ def find(lead, log):
     unique = {}
     for c in sorted(contacts, key=lambda c: rank(c, size), reverse=True):
         unique.setdefault(c["email"].lower(), c)
-    return list(unique.values()), homepage
+    return list(unique.values()), extra

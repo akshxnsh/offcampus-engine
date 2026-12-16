@@ -173,12 +173,14 @@ email must read as if one person wrote it for this one company, not a template.
 
 Rules:
 - Body is 70-110 words. Plain text, short paragraphs. No bullet points, no bold, no emojis, no em dashes.
-- First line: a specific, concrete observation about THIS company that is stated in the company facts (what they
-  build, who uses it, a raise, an open role, their hiring post). Restate it plainly. Never call anything "recent",
+- First line: one specific, concrete fact about THIS company's product, customers or technology, taken from the
+  company facts (what they build, for whom, how). It must be about the company, not about their job post: never open
+  with "I saw your posting", "I saw the ... role" or "I came across". The internship post can be mentioned in the
+  ask instead. Restate the fact plainly. Never call anything "recent",
   "new", "just announced" or "latest" unless the facts give a date for it. Never open with "I hope this email finds
   you well", "My name is", or flattery like "I am impressed by".
-- Then one or two sentences with the candidate's single most relevant proof: the project or experience that maps
-  to what this company does, with a concrete number if the profile has one. Do not list skills or summarise the resume.
+- Then one or two sentences of proof built from proof_to_use (the resume item picked for this company), with its
+  concrete numbers. Do not swap in a different project, list skills or summarise the resume.
 - Then one sentence on what the candidate could help with there, tied to the company's actual work.
 - The ask: low pressure and specific. Ask for a remote internship, naming the role exactly as role_to_ask_for gives
   it. Do not mention stipend or money. Happy to do a small trial task or a 15-minute call. Say the resume is attached.
@@ -190,19 +192,21 @@ Rules:
 - Match the recipient: to a founder or CTO write as a builder to a builder; to an engineer, talk about the work and
   ask if they could point you to the right person or loop in their team; to HR, talent or a careers inbox be a little
   more formal and name the role clearly.
+- Use the company name exactly as given (no "Private Limited", "Pvt Ltd" or "Inc").
 - Subject: under 8 words, specific to this company, natural case, not clickbait, not "Application for ...".
 - Banned words: passionate, synergy, leverage, esteemed, delve, thrilled, excited.
 Return JSON: {"subject": "", "body": ""}"""
 
 
-def write_draft(lead, profile):
+def write_draft(lead, profile, used=None):
     facts = {
         "candidate": profile,
-        "company": {"name": lead["name"], "what_they_do": lead["description"], "why_now": lead["signal"],
+        "company": {"name": short_name(lead["name"]), "what_they_do": lead["description"], "why_now": lead["signal"],
                     "location": lead["location"], "team_size": lead["team_size"],
                     "more": (lead["context"] or "")[:2000]},
         "recipient": {"name": lead["to_name"], "title": lead["to_title"]},
         "role_to_ask_for": lead["role"],
+        "proof_to_use": pick_proof(lead, profile, used),
         "extra_instructions_from_candidate": prefs()["notes"],
     }
     out = llm.chat_json(DRAFT_PROMPT, json.dumps(facts), model=llm.SMART, max_tokens=1500, temperature=0.7, log=log)
@@ -220,9 +224,63 @@ def plain(text):
     return text.strip()
 
 
+LEGAL_RE = re.compile(r"[\s,]+(private limited|pvt\.?\s*ltd\.?|pvt\.?|limited|ltd\.?|inc\.?|llc|llp|corp\.?|"
+                      r"corporation|gmbh|co\.)$", re.I)
+
+
+def short_name(name):
+    """'Mariox Software Private Limited' -> 'Mariox Software'; 'HERDSMAN DEVELOPMENT' -> 'Herdsman Development'."""
+    name = (name or "").strip()
+    while LEGAL_RE.search(name):
+        name = LEGAL_RE.sub("", name).strip()
+    return name.title() if name.isupper() and len(name) > 4 else name
+
+
+INBOX_WORDS = contacts.HIRING_INBOX | contacts.GENERAL_INBOX | {"admin", "office", "support", "sales", "humans",
+                                                                 "connect", "talk", "mail", "apply", "interns"}
+
+
 def greeting(lead):
-    first = contacts.first_name(lead.get("to_name") or "")
-    return f"Hi {first.title()}," if first else f'Hi {lead["name"]} team,'
+    """First name of the recipient. When the 'name' is really the company (or empty), try the email's local part."""
+    company = short_name(lead["name"])
+    to_name = lead.get("to_name") or ""
+    core = re.sub(r"[^a-z]", "", company.lower())
+    if to_name.strip().lower() in INBOX_WORDS or (to_name and core and core[:6] in re.sub(r"[^a-z]", "", to_name.lower())):
+        to_name = ""  # the post was signed by the company, not a person
+    first = contacts.first_name(to_name)
+    if not first:
+        local = re.split(r"[._\-+]", (lead.get("to_email") or "@").split("@")[0].lower())[0]
+        if re.fullmatch(r"[a-z]{3,15}", local) and local not in INBOX_WORDS and local not in core:
+            first = local
+    return f"Hi {first.title()}," if first else f"Hi {company} team,"
+
+
+PROOF_HINTS = {  # extra words that make a highlight relevant beyond its own tech list
+    0: "scale traffic concurrency orders commerce payments marketplace events kafka microservices distributed java",
+    1: "ai llm agent agents ml data analytics supply chain logistics python fastapi model inference rag search",
+    2: "dashboard internal tools enterprise saas react node express mongodb web portal admin auth",
+    3: "dashboard node express mongodb roles saas web backend modular",
+}
+
+
+def pick_proof(lead, profile, used=None):
+    """Choose the resume highlight that best matches this company. `used` counts picks in this run, so ties
+    are spread across highlights instead of every email leading with the same project."""
+    highlights = [h for h in profile.get("highlights", []) if h.get("tech")][:4]
+    if not highlights:
+        return None
+    text = f'{lead["description"] or ""} {lead["context"] or ""} {lead["role"] or ""}'.lower()
+    used = {} if used is None else used
+
+    def score(i):
+        words = {w.lower() for t in highlights[i]["tech"] for w in re.findall(r"[A-Za-z.]+", t)}
+        words |= set(PROOF_HINTS.get(i, "").split())
+        hits = sum(1 for w in words if len(w) > 2 and re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", text))
+        return hits - 0.5 * used.get(i, 0)
+
+    best = max(range(len(highlights)), key=score)
+    used[best] = used.get(best, 0) + 1
+    return highlights[best]
 
 
 GREETING_RE = re.compile(r"^(hi|hello|hey|dear)\b[^\n]*,\s*$", re.I)
@@ -258,9 +316,10 @@ def paragraphs(text):
 
 def draft(profile):
     todo = db.leads("status='ready'")
+    used = {}
     for i, lead in enumerate(todo, 1):
         log(f"Write {i}/{len(todo)}: {lead['name']}")
-        write_draft(lead, profile)
+        write_draft(lead, profile, used)
 
 
 def push_one(lead):

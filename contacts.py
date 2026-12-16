@@ -220,7 +220,10 @@ def pick(lead, contacts, size, log):
 def find(lead, log, max_team=200):
     """Returns (contacts with the chosen one first, extra) where extra has 'context', 'team_size' and 'reason'."""
     domain = lead.get("domain")
-    contacts = [c for c in (lead.get("contacts") or [])]
+    contacts = []
+    for c in lead.get("contacts") or []:  # posts sometimes give "a@x.com / b@gmail.com"; keep the first real address
+        found = EMAIL_RE.findall(c.get("email") or "")
+        contacts.append({**c, "email": found[0] if found else ""})
     extra = {"context": "", "team_size": None, "reason": ""}
     if not domain:
         contacts = [c for c in contacts if c.get("email")]

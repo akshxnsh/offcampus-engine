@@ -1,8 +1,8 @@
 # OffCampus Engine
 
-Finds startups that are likely to hire a fresher developer, works out who to email there,
-writes a short personalised email for each one, and saves it to your Gmail Drafts with your
-resume attached. You review and press Send in Gmail. Nothing is ever sent automatically.
+Finds small and mid-size startups (up to 200 people, any country) that offer paid remote
+internships, works out the right person to email there, writes a short personalised email for
+each one, and saves it to your Gmail Drafts with your resume attached. You review and press Send in Gmail. Nothing is ever sent automatically.
 
 ## Setup (once)
 
@@ -23,46 +23,48 @@ read or edit its email, switch recipient if needed, and press **Save to Gmail dr
 
 | Step | What happens | Groq use |
 |---|---|---|
-| Find new startups | Pulls candidates from the sources below, keeps ones not seen before | 1 small call each for funding news and social posts |
+| Find new startups | Pulls candidates from the sources below, keeps ones not seen before | 1 small call each for social and Reddit posts |
 | Score fit | Rates each company 0-100 against your profile, 8 companies per call | fast model |
-| Find who to email | Hiring-post emails, company website, YC founder pages or LinkedIn, then `first@domain` guesses; Apollo headcount picks founder vs HR | none |
-| Write the emails | One 80-120 word email per company | smart model, about 2K tokens each |
+| Find who to email | Post author, website emails, YC founders, LinkedIn people; the AI picks the most relevant one | fast model, 1 small call each |
+| Write the emails | One 70-110 word email per company | smart model, about 2K tokens each |
 | Save drafts to Gmail | IMAP append to Drafts with the resume attached | none |
 
 ## Sources
 
-Remote roles only, any company size. A role is dropped when it is on-site, hybrid, or remote but limited to
-other countries (e.g. "Remote (US)").
+Paid remote internships at startups of up to 200 people (both limits are in **Profile & setup**). A listing is
+dropped when its stated stipend is below the minimum (default 10,000 INR a month; unstated stipends are kept),
+its team is over the size limit, or it is on-site, hybrid, or remote only for other countries.
 
-Remote job boards (each post is a real open role):
-- **hn**: remote posts in the current Hacker News "Who is hiring?" thread (often includes a direct email)
-- **himalayas**: Himalayas entry-level jobs that accept applicants in India
-- **jobicy**: Jobicy engineering jobs for APAC / anywhere
-- **wwr**: We Work Remotely programming jobs open "anywhere in the world"
-- **jobs**: Remotive and RemoteOK developer roles open to India / worldwide
+Internship listings (each is a real open role):
+- **internshala**: Internshala work-from-home internships in development categories. Companies that post 40+
+  internships are skipped as likely training programmes.
+- **unstop**: Unstop online internships with a stipend range
+- **wellfound**: Wellfound startup intern roles marked remote (found through Google, details from the page)
+- **cutshort**: Cutshort "Remote only" startup internships (through Google)
+- **careers**: intern roles on startups' own Ashby / Lever / Greenhouse boards that are remote and open to India
+- **social**: LinkedIn and X posts hiring remote developer interns (the post author becomes the recipient)
+- **reddit**: r/developersIndia, r/forhire, r/startups and r/internships posts
+- **hn**: Hacker News "Who is hiring?" posts that are remote and mention interns
 
-Companies to cold-email (may have no posted role):
-- **yc**: Y Combinator companies flagged as hiring that YC lists as fully remote
-- **remotelist**: the community [remoteintech/remote-jobs](https://github.com/remoteintech/remote-jobs) list of
-  fully-remote / remote-first companies hiring worldwide or in APAC
-- **funding**: startups that raised pre-seed to Series B in the last 7 days (Google News)
+Startups to cold-email (may have no posted internship):
+- **yc**: Y Combinator companies flagged as hiring, fully remote, within the size limit
+- **antler**: Antler-backed pre-seed and seed startups from 2023 on, India and US first
 - **producthunt**: tech products launched in the last 7 days (needs `PRODUCT_HUNT_TOKEN`)
 
-Hiring posts (need `SERPER_API_KEY`; Reddit blocks direct access):
-- **social**: LinkedIn and X remote hiring posts
-- **reddit**: r/forhire, r/remotejs, r/developersIndia and r/startups hiring posts
+Google-based sources need `SERPER_API_KEY`.
 
 ### Careers-page check
-Every new lead's public job board (Greenhouse, Lever or Ashby) is read during discovery. Its open developer
-roles go into the lead so scoring and the email can mention a real role, and a remote junior role is shown in
-the lead's "why now". Funding and Product Hunt leads are kept only if their job board has a remote role open to
-India or their website says they work remotely.
+Every new lead's public job board (Greenhouse, Lever or Ashby) is read during discovery, and its open developer
+roles go into the lead so scoring and the email can mention a real role.
 
 ## Who gets the email
 
-Up to 30 people: founder / CEO / CTO. 31-200: engineering lead, then founder or HR. Larger: HR / talent.
-An address published in a hiring post always wins. Every recipient carries a confidence label:
-`found` (published somewhere) or `guess` (name pattern, may bounce).
+There is no fixed rule. Candidates come from the internship post, the company website, YC founder pages and a
+LinkedIn search for founders, engineering leads and engineers, and recruiters / HR at the company. The person
+who posted the internship always wins; otherwise the AI picks whoever most likely handles interns there and the
+app shows why. People without a published address get a `first@domain` guess when the domain accepts mail.
+Every recipient carries a confidence label: `found` (published somewhere) or `guess` (may bounce). Apollo
+supplies the headcount; companies above the size limit are dropped.
 
 ## Groq limits
 
@@ -72,5 +74,5 @@ unfinished leads continue on the next run. The header shows tokens used in the l
 
 ## Files
 
-`app.py` web API · `pipeline.py` the workflow and prompts · `sources.py` discovery · `contacts.py` email finding ·
+`app.py` web API · `pipeline.py` the workflow and prompts · `interns.py` internship sources · `sources.py` shared search helpers and other sources · `contacts.py` email finding ·
 `llm.py` Groq client · `gmail.py` draft upload · `db.py` SQLite · `static/index.html` UI · `data/` your local database and resume (not committed)

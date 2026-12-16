@@ -31,6 +31,12 @@ CREATE TABLE IF NOT EXISTS leads (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS usage (ts REAL, model TEXT, tokens INTEGER);
 """)
+# columns added after the first release
+for _col in ("stipend TEXT", "to_reason TEXT"):
+    try:
+        _conn.execute(f"ALTER TABLE leads ADD COLUMN {_col}")
+    except sqlite3.OperationalError:
+        pass  # already there
 
 
 def q(sql, args=()):
@@ -68,7 +74,7 @@ def add_lead(lead):
     key = lead_key(lead)
     now = time.time()
     cols = ["name", "domain", "website", "description", "location", "team_size",
-            "source", "signal", "signal_url", "context"]
+            "source", "signal", "signal_url", "context", "stipend"]
     vals = [lead.get(c) for c in cols]
     return x(
         f"INSERT OR IGNORE INTO leads(key,{','.join(cols)},contacts,created_at,updated_at) "

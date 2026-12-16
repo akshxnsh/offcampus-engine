@@ -14,7 +14,7 @@ from pypdf import PdfReader
 import db
 import llm
 import pipeline
-from sources import SOURCES
+from interns import SOURCES
 
 app = FastAPI()
 ROOT = Path(__file__).parent
@@ -74,8 +74,11 @@ def save_profile(profile: dict = Body(...)):
 
 @app.put("/api/prefs")
 def save_prefs(prefs: dict = Body(...)):
+    current = pipeline.prefs()
     db.set_setting("prefs", {"threshold": int(prefs["threshold"]), "per_source": int(prefs["per_source"]),
-                             "notes": str(prefs.get("notes", ""))})
+                             "notes": str(prefs.get("notes", "")),
+                             "min_stipend": int(prefs.get("min_stipend") or current["min_stipend"]),
+                             "max_team": int(prefs.get("max_team") or current["max_team"])})
 
 
 @app.post("/api/run")

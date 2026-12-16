@@ -136,6 +136,10 @@ code { background: var(--line); padding: 1px 5px; border-radius: 4px; font-size:
           <input type="number" id="threshold" min="0" max="100">
           <label class="f">New leads per source, per run</label>
           <input type="number" id="per_source" min="1" max="50">
+          <label class="f">Minimum stipend, INR per month (listings below this are dropped; unstated is kept)</label>
+          <input type="number" id="min_stipend" min="0" step="1000">
+          <label class="f">Largest team size to target</label>
+          <input type="number" id="max_team" min="1">
           <label class="f">Extra instructions for every email (tone, what you want, things to always or never mention)</label>
           <textarea id="notes" rows="4"></textarea>
           <div class="actions"><button class="btn primary" id="saveprefs">Save preferences</button></div>
@@ -162,17 +166,17 @@ const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 const STATUS = {drafted: ['Drafted', ''], pushed: ['In Gmail drafts', 'good'], sent: ['Sent', 'good'], ready: ['Contact found', ''],
   scored: ['Good fit', ''], new: ['New', 'plain'], apply: ['Apply via role link', 'warn'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
 const SOURCE = {
-  hn: 'Hacker News "Who is hiring", remote posts',
-  himalayas: 'Himalayas: entry-level remote jobs open to India',
-  jobicy: 'Jobicy: remote engineering jobs, APAC / worldwide',
-  wwr: 'We Work Remotely: programming jobs, anywhere',
-  jobs: 'Remotive and RemoteOK',
-  yc: 'YC companies, fully remote and hiring',
-  remotelist: 'Remote-first companies list (worldwide / APAC, any size)',
-  funding: 'Funding news, last 7 days (must show remote hiring)',
-  producthunt: 'Product Hunt launches this week (needs key; must show remote hiring)',
-  social: 'LinkedIn / X remote hiring posts (needs Serper key)',
-  reddit: 'Reddit hiring posts (needs Serper key)'};
+  internshala: 'Internshala: work-from-home internships (stipend shown)',
+  unstop: 'Unstop: online internships with stipend',
+  wellfound: 'Wellfound: startup intern roles, remote (needs Serper key)',
+  cutshort: 'Cutshort: remote-only startup internships (needs Serper key)',
+  careers: "Startups' own job boards: remote intern roles (needs Serper key)",
+  social: 'LinkedIn / X "hiring interns" posts (needs Serper key)',
+  reddit: 'Reddit internship posts (needs Serper key)',
+  hn: 'Hacker News "Who is hiring", remote intern posts',
+  yc: 'YC startups, fully remote, within the size limit',
+  antler: 'Antler-backed early-stage startups (cold outreach)',
+  producthunt: 'Product Hunt launches this week (needs key)'};
 const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile', contacts: 'Find who to email',
   draft: 'Write the emails', push: 'Save drafts to Gmail automatically'};
 const CONF = {verified: ['verified', 'good'], found: ['found', ''], guess: ['guess', 'warn']};
@@ -225,11 +229,12 @@ function openLead(id) {
   d.innerHTML = `
     <button class="btn close" id="dclose">Close</button>
     <h3>${esc(l.name)}</h3>
-    <div class="sub">${[l.website ? `<a href="${safeUrl(l.website)}" target="_blank" rel="noopener">${esc(l.domain)}</a>` : '', esc(l.location || ''), l.team_size ? `${l.team_size} people` : ''].filter(Boolean).join(' · ')}</div>
+    <div class="sub">${[l.website ? `<a href="${safeUrl(l.website)}" target="_blank" rel="noopener">${esc(l.domain)}</a>` : '', esc(l.location || ''), l.team_size ? `${l.team_size} people` : '', l.stipend ? `Stipend ${esc(l.stipend)}` : ''].filter(Boolean).join(' · ')}</div>
     <p>${esc(l.description || '')}</p>
     <p><span class="tag">${esc(l.signal || '')}</span> ${l.signal_url ? `<a href="${safeUrl(l.signal_url)}" target="_blank" rel="noopener">source</a>` : ''}</p>
     ${l.fit_score != null ? `<p class="sub"><b>Fit ${l.fit_score}</b> · ${esc(l.fit_reason || '')} · ask for: <b>${esc(l.role || '?')}</b></p>` : ''}
     <label class="f">Recipient</label>
+    ${l.to_reason ? `<p class="sub">Picked because: ${esc(l.to_reason)}</p>` : ''}
     ${l.contacts.length ? `<select id="dcontact">${l.contacts.map((c, i) => `<option value="${i}" ${c.email === l.to_email ? 'selected' : ''}>${esc([c.name, c.title, c.email].filter(Boolean).join(' · '))} (${esc(c.conf)})</option>`).join('')}<option value="-1" ${l.contacts.some(c => c.email === l.to_email) ? '' : 'selected'}>Custom…</option></select>` : ''}
     <div class="grid2" style="gap:8px;margin-top:8px">
       <input type="text" id="dname" placeholder="Name" value="${esc(l.to_name || '')}">
@@ -296,7 +301,7 @@ $('#saveprofile').onclick = e => guard(e.target, async () => {
   await api('/api/profile', {method: 'PUT', json: p}); toast('Profile saved');
 });
 $('#saveprefs').onclick = e => guard(e.target, async () => {
-  await api('/api/prefs', {method: 'PUT', json: {threshold: $('#threshold').value, per_source: $('#per_source').value, notes: $('#notes').value}});
+  await api('/api/prefs', {method: 'PUT', json: {threshold: $('#threshold').value, per_source: $('#per_source').value, notes: $('#notes').value, min_stipend: $('#min_stipend').value, max_team: $('#max_team').value}});
   toast('Preferences saved');
 });
 
@@ -317,7 +322,7 @@ async function refresh(forceLeads) {
   if (!formsFilled) {
     formsFilled = true; fillRunForm(s);
     $('#profilejson').value = s.profile ? JSON.stringify(s.profile, null, 2) : '';
-    $('#threshold').value = s.prefs.threshold; $('#per_source').value = s.prefs.per_source; $('#notes').value = s.prefs.notes;
+    $('#threshold').value = s.prefs.threshold; $('#per_source').value = s.prefs.per_source; $('#notes').value = s.prefs.notes; $('#min_stipend').value = s.prefs.min_stipend; $('#max_team').value = s.prefs.max_team;
   }
   $('#runstate').textContent = s.run.running ? `· running: ${s.run.stage}` : '';
   $('#runbtn').disabled = s.run.running;

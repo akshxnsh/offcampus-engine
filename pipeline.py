@@ -12,11 +12,12 @@ import contacts
 import db
 import gmail
 import llm
-from sources import SOURCES, site_mentions_remote
+from interns import SOURCES, max_team, paid_enough
+from sources import site_mentions_remote
 
 STAGES = ["discover", "score", "contacts", "draft", "push"]
 RESUME_PATH = db.DATA / "resume.pdf"
-DEFAULT_PREFS = {"threshold": 55, "per_source": 10, "notes": ""}
+DEFAULT_PREFS = {"threshold": 55, "per_source": 10, "notes": "", "min_stipend": 10000, "max_team": 200}
 
 state = {"running": False, "stage": "", "log": []}
 
@@ -79,36 +80,50 @@ def discover(profile, sources):
         except Exception as e:
             log(f"  {name} failed: {e}")
             continue
-        added = dropped = 0
+        added, dropped = 0, {"too big": 0, "stipend too low": 0, "no sign of remote hiring": 0}
         for lead in candidates:
             if added >= cap:
                 break
             if db.lead_exists(lead):
                 continue
+            if (lead.get("team_size") or 0) > max_team():
+                dropped["too big"] += 1
+                continue
+            if lead.get("stipend") and not paid_enough(lead["stipend"]):
+                dropped["stipend too low"] += 1
+                continue
             if not check_careers(lead):
-                dropped += 1
+                dropped["no sign of remote hiring"] += 1
                 continue
             added += db.add_lead(lead)
-        note = f", {dropped} dropped for no sign of remote hiring" if dropped else ""
+        note = "".join(f", {n} dropped: {why}" for why, n in dropped.items() if n)
         log(f"  {added} new leads (from {len(candidates)} candidates{note})")
 
 
-SCORE_PROMPT = """You screen companies for a job seeker who is a fresher (new graduate) developer looking for
-internships or entry-level roles. They live in India and want REMOTE work only.
+SCORE_PROMPT = """You screen companies for a student developer in India looking for a PAID REMOTE INTERNSHIP
+(typical stipend 15-25k INR a month) at a small or mid-size startup (up to about {max_team} people), in any country.
 
 Candidate: {profile}
 
-For each company give "fit" 0-100: how worthwhile a cold email is. Company size does not matter: a 2-person startup
-and a large company can both score high. High when the company works remotely and could hire someone in India, its
-work overlaps the candidate's skills, and it is recently funded or actively hiring. Low for on-site or hybrid roles,
-remote roles restricted to other countries or time zones far from India, staffing agencies, job seekers' own posts,
-non-software businesses, or senior-only hiring with no overlap.
-Also give "role": the role to ask for. Use an open developer role named in the company text if one suits a
-fresher, otherwise one of the candidate's target_roles. Never invent a role title. And "reason": one short sentence.
+For each company give "fit" 0-100: how worthwhile a cold email asking for a remote internship is. High for real
+product startups (seed to Series B, small teams) whose work overlaps the candidate's skills, especially when they post
+a remote developer internship, are a young startup that would plausibly take a remote intern, or are actively hiring.
+Low for: companies over {max_team} people, unpaid roles, on-site or hybrid only, remote limited to other countries,
+"internships" run by training or edtech firms that sell courses or mass-hire interns, staffing agencies, job seekers'
+own posts, non-software businesses, or senior-only hiring.
+Also give "role": the internship to ask for. Use the intern role named in the company text if there is one,
+otherwise "<area> Intern" built from the candidate's target_roles (e.g. "Backend Engineering Intern"). Never
+invent a role the company does not do. And "reason": one short sentence.
 Return JSON: {{"items":[{{"id":<id>,"fit":<0-100>,"role":"","reason":""}}]}}"""
 
 
 def score(profile):
+    _score(profile)
+    if db.leads("status='new'"):  # the model occasionally skips an id; give those one more pass
+        _score(profile)
+
+
+def _score(profile):
     todo = db.leads("status='new'")
     threshold = prefs()["threshold"]
     brief = json.dumps({k: profile.get(k) for k in ("headline", "education", "target_roles", "skills")})
@@ -117,8 +132,9 @@ def score(profile):
         log(f"Score: {i + len(batch)}/{len(todo)}")
         listing = "\n".join(
             f'id {l["id"]}: {l["name"]} | {(l["description"] or "")[:200]} | location: {l["location"] or "?"} | '
-            f'team: {l["team_size"] or "?"} | signal: {l["signal"]} | {(l["context"] or "")[:250]}' for l in batch)
-        out = llm.chat_json(SCORE_PROMPT.format(profile=brief), listing, max_tokens=2000, log=log)
+            f'team: {l["team_size"] or "?"} | stipend: {l["stipend"] or "?"} | signal: {l["signal"]} | '
+            f'{(l["context"] or "")[:300]}' for l in batch)
+        out = llm.chat_json(SCORE_PROMPT.format(profile=brief, max_team=max_team()), listing, max_tokens=2000, log=log)
         by_id = {l["id"]: l for l in batch}
         for it in out.get("items", []):
             try:
@@ -134,10 +150,13 @@ def find_contacts(profile):
     todo = db.leads("status='scored'")
     for i, lead in enumerate(todo, 1):
         log(f"Contacts {i}/{len(todo)}: {lead['name']}")
-        found, extra = contacts.find(lead, log)
-        big = (lead["team_size"] or extra["team_size"] or 0) > 200
-        # large companies with no published inbox: apply through the role link rather than cold email
-        fields = {"contacts": found, "status": "ready" if found else "apply" if big else "nocontact"}
+        found, extra = contacts.find(lead, log, max_team())
+        too_big = (lead["team_size"] or extra["team_size"] or 0) > max_team()
+        fields = {"contacts": found, "status": "ready" if found else "nocontact", "to_reason": extra["reason"]}
+        if too_big:
+            fields.update(status="lowfit", fit_reason=f'{lead["team_size"] or extra["team_size"]} people: above the '
+                                                      f'{max_team()}-person limit')
+            log(f"  dropped: {lead['team_size'] or extra['team_size']} people")
         if extra["context"]:
             fields["context"] = f'{lead["context"] or ""}\n\n{extra["context"]}'
         if extra["team_size"]:
@@ -145,11 +164,11 @@ def find_contacts(profile):
         if found:
             best = found[0]
             fields.update(to_name=best["name"], to_title=best["title"], to_email=best["email"], to_conf=best["conf"])
-            log(f"  -> {best['email']} ({best['conf']})")
+            log(f"  -> {best['name'] or best['title']} <{best['email']}> ({best['conf']}): {extra['reason']}")
         db.update_lead(lead["id"], **fields)
 
 
-DRAFT_PROMPT = """You write cold emails for a fresher developer asking startups for an off-campus opportunity. Each
+DRAFT_PROMPT = """You write cold emails for a student developer asking a startup for a paid remote internship. Each
 email must read as if one person wrote it for this one company, not a template.
 
 Rules:
@@ -161,15 +180,16 @@ Rules:
 - Then one or two sentences with the candidate's single most relevant proof: the project or experience that maps
   to what this company does, with a concrete number if the profile has one. Do not list skills or summarise the resume.
 - Then one sentence on what the candidate could help with there, tied to the company's actual work.
-- The ask: low pressure and specific. Name the role exactly as role_to_ask_for gives it (or an open developer role
-  listed in the facts), and say internship or entry-level. Happy to do a small trial task or a 15-minute call. Say the
-  resume is attached.
+- The ask: low pressure and specific. Ask for a remote internship, naming the role exactly as role_to_ask_for gives
+  it. Do not mention stipend or money. Happy to do a small trial task or a 15-minute call. Say the resume is attached.
 - End the body with the ask. Do NOT write a sign-off, the candidate's name, or any contact details or links: they are
   added automatically.
 - Use ONLY facts from the candidate profile and the company facts. Never invent metrics, products, features,
   mutual connections, having used their product, news, URLs or profile links.
 - Do NOT write a greeting line; it is added automatically. Separate paragraphs with a blank line.
-- To a founder/CEO/CTO write as a builder to a builder. To HR or a careers inbox be a little more formal and name the role clearly.
+- Match the recipient: to a founder or CTO write as a builder to a builder; to an engineer, talk about the work and
+  ask if they could point you to the right person or loop in their team; to HR, talent or a careers inbox be a little
+  more formal and name the role clearly.
 - Subject: under 8 words, specific to this company, natural case, not clickbait, not "Application for ...".
 - Banned words: passionate, synergy, leverage, esteemed, delve, thrilled, excited.
 Return JSON: {"subject": "", "body": ""}"""
@@ -219,7 +239,21 @@ def finish_body(body, profile):
                      or (name and name.lower() in lines[-1].lower()) or re.search(r"https?://|\.com/|\+\d", lines[-1])):
         lines.pop()
     contact = " | ".join(v for v in (profile.get(k) for k in ("phone", "linkedin", "github", "portfolio")) if v)
-    return "\n".join(lines).rstrip() + "\n\n" + "\n".join(x for x in (name, contact) if x)
+    text = paragraphs("\n".join(lines).strip())
+    return text + "\n\n" + "\n".join(x for x in (name, contact) if x)
+
+
+def paragraphs(text):
+    """If the model wrote one block, split it: opening line / middle / the ask."""
+    if "\n\n" in text:
+        return text
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z])", " ".join(text.split()))
+    if len(sentences) < 3:
+        return text
+    ask = next((i for i, x in enumerate(sentences) if i > 0 and re.match(r"(would|could|can|are|is|if)\b", x, re.I)),
+               len(sentences) - 1)
+    parts = [sentences[:1], sentences[1:ask], sentences[ask:]]
+    return "\n\n".join(" ".join(p) for p in parts if p)
 
 
 def draft(profile):

@@ -9,7 +9,6 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
-import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
@@ -149,13 +148,14 @@ def site_mentions_remote(domain):
 
 # --- YC directory: companies flagged as hiring ---------------------------------------------
 
-def yc(profile, log):
+def yc(profile, log, max_team=200):
     data = http.get("https://yc-oss.github.io/api/companies/hiring.json").json()
     ranked = []
     for c in data:
         where = " ".join(c.get("regions") or []) + " " + (c.get("all_locations") or "")
-        # any team size; only companies YC lists as fully remote ("Partly Remote" is hybrid)
-        if c.get("status") != "Active" or "Fully Remote" not in (c.get("regions") or []):
+        # only companies YC lists as fully remote ("Partly Remote" is hybrid), up to the team-size limit
+        if c.get("status") != "Active" or "Fully Remote" not in (c.get("regions") or []) \
+                or (c.get("team_size") or 0) > max_team:
             continue
         text = f'{c["one_liner"]} {c["long_description"]} {" ".join(c.get("tags") or [])}'
         score = keyword_hits(text, profile) + (3 if "india" in where.lower() else 0)
@@ -186,6 +186,8 @@ def hn(profile, log):
         head = text_of(raw.split("<p>")[0])
         if "|" not in head or not remote_from_india(head):  # the first line carries the location
             continue
+        if not re.search(r"\bintern(ship)?s?\b", text, re.I):
+            continue
         junior = bool(JUNIOR_RE.search(text))
         emails = list(dict.fromkeys(EMAIL_RE.findall(text)))
         sites = [d for d in map(domain_of, re.findall(r'href="([^"]+)"', raw)) if not NOT_COMPANY_RE.search(d)]
@@ -208,214 +210,6 @@ def hn(profile, log):
             lead["domain"] = resolve_domain(lead["name"])
             lead["website"] = f'https://{lead["domain"]}' if lead["domain"] else None
     return leads
-
-
-# --- Funding news (Google News RSS) -> LLM extraction --------------------------------------
-
-FUND_RE = re.compile(r"\b(raises?|raised|secures?|bags|lands|closes|nets)\b.*(\$|₹|€|rs\.?|crore|cr\b|mn\b|million|"
-                     r"seed|series [abc]|funding|round)", re.I)
-NEWS_QUERIES = [
-    "startup raises seed OR pre-seed OR \"Series A\" funding india when:7d",
-    "startup raises \"pre-seed\" OR \"seed\" OR \"Series A\" when:7d",
-]
-
-
-def funding(profile, log):
-    entries = {}
-    for query in NEWS_QUERIES:
-        r = http.get("https://news.google.com/rss/search",
-                     params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"})
-        for e in feedparser.parse(r.content).entries:
-            if FUND_RE.search(e.title):
-                entries.setdefault(e.title, e)
-    items = list(entries.values())[:40]
-    if not items:
-        return []
-    out = llm.chat_json(
-        "From these news headlines, extract startups that just raised an early-stage round (pre-seed to Series B). "
-        "Skip VC funds raising money, acquisitions, IPOs, market reports and late-stage companies. "
-        "List each company once. Use only what the headline says. "
-        'Return JSON: {"items":[{"i":<headline number>,"company":"<name>","what":"<what they do, from the headline>",'
-        '"raised":"<amount and round>"}]}',
-        "\n".join(f"{i}. {e.title}" for i, e in enumerate(items)),
-        max_tokens=2500, log=log,
-    )
-    leads = []
-    for it in out.get("items", []):
-        try:
-            e = items[int(it["i"])]
-        except (KeyError, ValueError, IndexError, TypeError):
-            continue
-        name = str(it.get("company", "")).strip()
-        if not name:
-            continue
-        domain = resolve_domain(name, hint=str(it.get("what") or ""))
-        if not domain:
-            continue
-        leads.append({
-            "name": name, "domain": domain, "website": f"https://{domain}",
-            "description": it.get("what"), "location": None, "team_size": None,
-            "source": "funding", "signal": f'Raised {it.get("raised", "funding")} ({e.get("published", "")[5:16]})',
-            "signal_url": e.link, "context": e.title,
-            "needs_remote_proof": True,  # news does not say whether they hire remotely
-        })
-    return leads
-
-
-# --- Remote job boards ---------------------------------------------------------------------
-# Every post on these boards is remote. Each helper returns posts as dicts:
-#   company, title, open_to_india (bool), url, desc, junior (bool, optional)
-
-def _board_leads(posts, profile, source, board, cap=30):
-    """Filter board posts to junior-friendly developer roles open to India, rank, resolve websites."""
-    ranked = []
-    for p in posts:
-        title = p["title"]
-        if not p["open_to_india"] or not DEV_RE.search(title) or SENIOR_RE.search(title) \
-                or NOT_DEV_RE.search(title) or TITLE_ELSEWHERE_RE.search(title):
-            continue
-        junior = p.get("junior") or bool(JUNIOR_RE.search(p["title"]))
-        score = junior * 3 + keyword_hits(f'{p["title"]} {p["desc"]}', profile)
-        ranked.append((score, {
-            "name": p["company"].strip(), "description": f'Hiring: {p["title"]}', "location": "Remote",
-            "team_size": None, "source": source, "signal": f'Open remote role on {board}: {p["title"]}',
-            "signal_url": p["url"], "context": f'{p["title"]}. {p["desc"][:1300]}',
-        }))
-    ranked.sort(key=lambda t: t[0], reverse=True)
-    leads, seen = [], set()
-    for _, lead in ranked:
-        if lead["name"].lower() not in seen and len(leads) < cap:
-            seen.add(lead["name"].lower())
-            leads.append(lead)
-    for lead in leads:
-        lead["domain"] = resolve_domain(lead["name"])
-        lead["website"] = f'https://{lead["domain"]}' if lead["domain"] else None
-    return leads
-
-
-def _location_open(location):
-    return not location or bool(OPEN_TO_INDIA_RE.search(location)) or location.strip().lower() in {"remote", "anywhere"}
-
-
-def jobs(profile, log):
-    """Remotive and RemoteOK."""
-    posts = []
-    try:
-        for j in http.get("https://remotive.com/api/remote-jobs", params={"category": "software-dev"}).json()["jobs"]:
-            posts.append({"company": j["company_name"], "title": j["title"], "url": j["url"],
-                          "open_to_india": _location_open(j.get("candidate_required_location", "")),
-                          "desc": text_of(j.get("description"))})
-    except Exception as e:
-        log(f"  Remotive failed: {e}")
-    try:
-        for j in http.get("https://remoteok.com/api", timeout=40).json()[1:]:
-            if set(j.get("tags") or []) & {"dev", "engineer", "backend", "frontend", "full stack", "software"}:
-                posts.append({"company": j["company"], "title": j["position"], "url": j["url"],
-                              "open_to_india": _location_open(j.get("location", "")),
-                              "desc": text_of(j.get("description"))})
-    except Exception as e:
-        log(f"  RemoteOK failed: {e}")
-    return _board_leads(posts, profile, "jobs", "Remotive/RemoteOK")
-
-
-def himalayas(profile, log):
-    """Himalayas search, filtered server-side to jobs open to applicants in India."""
-    roles = (profile.get("target_roles") or ["software engineer"])[:3]
-    queries = [{"q": r, "country": "India", "seniority": "Entry-level"} for r in roles]
-    queries += [{"q": "intern developer", "country": "India"}, {"q": "software engineer", "country": "India"}]
-    posts, seen = [], set()
-    for params in queries:
-        for page in (1, 2):
-            try:
-                found = http.get("https://himalayas.app/jobs/api/search", params={**params, "page": page}).json()
-            except Exception as e:
-                log(f"  Himalayas failed: {e}")
-                break
-            for j in found.get("jobs", []):
-                key = (j["companyName"], j["title"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                restricted = j.get("locationRestrictions") or []
-                posts.append({"company": j["companyName"], "title": j["title"],
-                              "url": j.get("applicationLink") or j.get("guid") or "",
-                              "open_to_india": not restricted or "India" in restricted,
-                              "junior": any(s in ("Entry-level", "Intern") for s in j.get("seniority") or []),
-                              "desc": text_of(j.get("excerpt") or j.get("description") or "")})
-            if len(found.get("jobs", [])) < 20:
-                break
-    return _board_leads(posts, profile, "himalayas", "Himalayas")
-
-
-def jobicy(profile, log):
-    """Jobicy engineering jobs in the APAC / worldwide region."""
-    found = http.get("https://jobicy.com/api/v2/remote-jobs",
-                     params={"count": 100, "geo": "apac", "industry": "engineering"}).json().get("jobs", [])
-    posts = [{"company": j["companyName"], "title": j["jobTitle"], "url": j["url"],
-              "open_to_india": _location_open(j.get("jobGeo", "")) and j.get("jobLevel") not in ("Senior", "Director", "Manager"),
-              "junior": any(w in (j.get("jobLevel") or "") for w in ("Entry", "Junior")),
-              "desc": text_of(j.get("jobExcerpt") or "")} for j in found]
-    return _board_leads(posts, profile, "jobicy", "Jobicy")
-
-
-WWR_FEEDS = ["remote-programming-jobs", "remote-full-stack-programming-jobs", "remote-back-end-programming-jobs",
-             "remote-front-end-programming-jobs"]
-
-
-def wwr(profile, log):
-    """We Work Remotely programming categories (RSS)."""
-    posts = []
-    for feed in WWR_FEEDS:
-        try:
-            entries = feedparser.parse(http.get(f"https://weworkremotely.com/categories/{feed}.rss").content).entries
-        except Exception as e:
-            log(f"  We Work Remotely {feed} failed: {e}")
-            continue
-        for e in entries:
-            company, _, title = e.title.partition(":")
-            if not title:
-                continue
-            region = f'{e.get("region", "")} {e.get("country", "")}'
-            posts.append({"company": company, "title": title.strip(), "url": e.link,
-                          "open_to_india": _location_open(region) or "anywhere in the world" in region.lower(),
-                          "desc": text_of(e.get("summary", ""))})
-    return _board_leads(posts, profile, "wwr", "We Work Remotely")
-
-
-# --- Remote-first company list (remoteintech/remote-jobs) -----------------------------------
-
-def remotelist(profile, log):
-    """~900 companies of every size that work remote-first, from the community list on GitHub."""
-    import io
-    import tarfile
-    r = http.get("https://codeload.github.com/remoteintech/remote-jobs/tar.gz/refs/heads/main", timeout=60)
-    ranked = []
-    with tarfile.open(fileobj=io.BytesIO(r.content), mode="r:gz") as tf:
-        for m in tf.getmembers():
-            if "/src/companies/" not in m.name or not m.name.endswith(".md"):
-                continue
-            text = tf.extractfile(m).read().decode("utf-8", "replace")
-            parts = text.split("---", 2)
-            if len(parts) < 3:
-                continue
-            meta = dict(re.findall(r'^(\w+):\s*"?([^"\n]*?)"?\s*$', parts[1], re.M))
-            tech = " ".join(re.findall(r"^\s+-\s*(.+)$", parts[1], re.M))
-            if meta.get("remote_policy") not in ("fully-remote", "remote-first") \
-                    or meta.get("region") not in ("worldwide", "asia-pacific") or not meta.get("website"):
-                continue
-            blurb = text_of(parts[2].split("##")[1] if "##" in parts[2] else parts[2])[:1200]
-            blurb = blurb.removeprefix("Company blurb").strip()
-            score = keyword_hits(f"{tech} {blurb}", profile)
-            ranked.append((score, meta.get("updatedAt", ""), {
-                "name": meta.get("title") or meta["slug"], "domain": domain_of(meta["website"]),
-                "website": meta["website"], "description": blurb[:200], "location": f'Remote ({meta["region"]})',
-                "team_size": None, "source": "remotelist",
-                "signal": f'Remote-first company ({meta["region"]}, size: {meta.get("company_size") or "unknown"})',
-                "signal_url": meta.get("careers_url") or meta["website"],
-                "context": f"Technologies: {tech}. {blurb}",
-            }))
-    ranked.sort(key=lambda t: t[:2], reverse=True)
-    return [lead for _, _, lead in ranked]
 
 
 # --- Product Hunt launches (needs PRODUCT_HUNT_TOKEN) ---------------------------------------
@@ -470,11 +264,11 @@ def _post_leads(results, source, log):
     """Turn search results that are hiring posts into leads, keeping only remote roles open to India."""
     out = llm.chat_json(
         "These are search results for social posts about hiring. Extract only posts where a specific startup or "
-        "company is hiring developers for REMOTE work (interns, freshers or junior roles preferred). Skip on-site or "
+        "small company is hiring developer INTERNS for REMOTE work. Skip full-time-only roles, unpaid roles, on-site or "
         "hybrid roles, remote roles limited to countries other than India, job aggregators, staffing agencies, "
         "courses and posts by job seekers. Use only what the text says; leave a field empty if absent. "
         'Return JSON: {"items":[{"i":<result number>,"company":"<name>","role":"<role>",'
-        '"poster":"<person who posted>","email":"<email in the text>"}]}',
+        '"poster":"<person who posted>","poster_title":"<their title if stated>","email":"<email in the text>","stipend":"<stipend if stated>"}]}',
         "\n".join(f'{i}. {r["title"]} :: {r["snippet"]}' for i, r in enumerate(results)),
         max_tokens=2500, log=log,
     )
@@ -487,8 +281,10 @@ def _post_leads(results, source, log):
         name = str(it.get("company", "")).strip()
         if not name:
             continue
+        if str(it.get("poster") or "").strip().lower() in {"unknown", "n/a", "none", "-"}:
+            it["poster"] = ""
         text = f'{r["title"]} {r["snippet"]}'
-        email = str(it.get("email") or "").strip()
+        email = next(iter(EMAIL_RE.findall(str(it.get("email") or ""))), "")
         if email.lower() not in text.lower():
             email = ""  # never trust an email the model did not copy from the text
         edomain = email.split("@")[1].lower() if email else ""
@@ -496,10 +292,13 @@ def _post_leads(results, source, log):
         leads.append({
             "name": name, "domain": domain, "website": f"https://{domain}" if domain else None,
             "description": None, "location": "Remote", "team_size": None,
-            "source": source, "signal": f'Remote hiring post: {it.get("role") or "developer"}', "signal_url": r["url"],
+            "source": source, "signal": f'Remote internship post: {it.get("role") or "developer intern"}',
+            "signal_url": r["url"], "stipend": it.get("stipend") or "",
             "context": text[:1500],
-            "contacts": [{"name": it.get("poster") or "", "title": "Email in hiring post", "email": email,
-                          "conf": "found", "src": "post"}] if email else [],
+            # the poster is the best person to write to; without an email in the post, contacts.find guesses one
+            "contacts": [{"name": it.get("poster") or "", "title": it.get("poster_title") or "Posted the internship",
+                          "email": email, "conf": "found" if email else "guess", "src": "post"}]
+            if email or it.get("poster") else [],
         })
     return leads
 
@@ -515,11 +314,13 @@ def _search_all(queries, log):
 
 
 def social(profile, log):
-    """LinkedIn and X posts."""
+    """LinkedIn and X posts about remote developer internships."""
     roles = (profile.get("target_roles") or ["software engineer"])[:3]
-    queries = [f'site:linkedin.com/posts "hiring" "remote" "{r}" (fresher OR intern OR "0-1 years") (resume OR email)'
-               for r in roles]
-    queries.append(f'(site:x.com OR site:twitter.com) "hiring" "remote" "{roles[0]}" (intern OR fresher OR "new grad")')
+    queries = ['site:linkedin.com/posts "hiring" "remote" intern (backend OR "software engineer" OR developer) stipend',
+               'site:linkedin.com/posts "we are hiring" "remote internship" (developer OR engineering)',
+               'site:linkedin.com/posts startup hiring "intern" remote (backend OR "full stack") "DM" OR "email"']
+    queries += [f'site:linkedin.com/posts "hiring" "remote" "{r}" intern' for r in roles[:2]]
+    queries.append('(site:x.com OR site:twitter.com) "hiring" remote intern (backend OR engineer) startup')
     results = _search_all(queries, log)
     return _post_leads(results, "social", log) if results else []
 
@@ -527,14 +328,11 @@ def social(profile, log):
 def reddit(profile, log):
     """Reddit hiring threads (Reddit blocks direct API access, so this goes through web search)."""
     roles = (profile.get("target_roles") or ["software engineer"])[:2]
-    queries = [f'site:reddit.com/r/forhire "[Hiring]" remote "{r}"' for r in roles]
-    queries += ['site:reddit.com/r/remotejs hiring remote developer',
-                'site:reddit.com/r/developersIndia hiring remote (fresher OR intern OR junior)',
-                'site:reddit.com/r/startups "we are hiring" remote developer']
+    queries = ['site:reddit.com/r/developersIndia hiring remote intern stipend',
+               'site:reddit.com/r/forhire "[Hiring]" remote intern developer',
+               'site:reddit.com/r/startups hiring remote intern developer',
+               'site:reddit.com/r/internships remote software intern startup']
     results = _search_all(queries, log)
     return _post_leads(results, "reddit", log) if results else []
 
 
-# order = order shown in the app
-SOURCES = {"hn": hn, "himalayas": himalayas, "jobicy": jobicy, "wwr": wwr, "jobs": jobs, "yc": yc,
-           "remotelist": remotelist, "funding": funding, "producthunt": producthunt, "social": social, "reddit": reddit}

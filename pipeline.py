@@ -15,7 +15,7 @@ import llm
 from interns import SOURCES, max_team, paid_enough
 from sources import site_mentions_remote
 
-STAGES = ["discover", "score", "contacts", "draft", "push"]
+STAGES = ["discover", "score", "sheet", "contacts", "draft", "push", "sheetdraft"]
 RESUME_PATH = db.DATA / "resume.pdf"
 DEFAULT_PREFS = {"threshold": 55, "per_source": 10, "notes": "", "min_stipend": 10000, "max_team": 200}
 
@@ -107,7 +107,9 @@ Candidate: {profile}
 
 For each company give "fit" 0-100: how worthwhile a cold email asking for a remote internship is. High for real
 product startups (seed to Series B, small teams) whose work overlaps the candidate's skills, especially when they post
-a remote developer internship, are a young startup that would plausibly take a remote intern, or are actively hiring.
+a remote developer internship, are a young startup that would plausibly take a remote intern, or are actively hiring. A small software
+company that just raised a pre-seed / seed round or just launched a product is a GOOD cold-email target even with no
+job post: score it on product and skill overlap, not on hiring signals.
 Low for: companies over {max_team} people, unpaid roles, on-site or hybrid only, remote limited to other countries,
 "internships" run by training or edtech firms that sell courses or mass-hire interns, staffing agencies, job seekers'
 own posts, non-software businesses, or senior-only hiring.
@@ -335,6 +337,16 @@ def push(profile):
         push_one(lead)
 
 
+def to_sheet(profile):
+    import sheet
+    sheet.add_leads(log)
+
+
+def draft_from_sheet(profile):
+    import sheet
+    sheet.draft_filled(log)
+
+
 # --- runner ------------------------------------------------------------------------------
 
 def start(stages, sources):
@@ -352,7 +364,8 @@ def start(stages, sources):
                     if stage == "discover":
                         discover(profile, sources)
                     else:
-                        {"score": score, "contacts": find_contacts, "draft": draft, "push": push}[stage](profile)
+                        {"score": score, "sheet": to_sheet, "contacts": find_contacts, "draft": draft, "push": push,
+                         "sheetdraft": draft_from_sheet}[stage](profile)
             log("Done.")
         except llm.BudgetExceeded as e:
             log(f"Stopped: {e}. Remaining leads will continue on the next run.")

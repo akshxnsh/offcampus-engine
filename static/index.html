@@ -164,7 +164,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 
 const STATUS = {drafted: ['Drafted', ''], pushed: ['In Gmail drafts', 'good'], sent: ['Sent', 'good'], ready: ['Contact found', ''],
-  scored: ['Good fit', ''], new: ['New', 'plain'], apply: ['Apply via role link', 'warn'], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
+  scored: ['Good fit', ''], new: ['New', 'plain'], apply: ['Apply via role link', 'warn'], insheet: ['In the sheet', ''], nocontact: ['No contact', 'warn'], lowfit: ['Low fit', 'plain'], skipped: ['Skipped', 'plain']};
 const SOURCE = {
   internshala: 'Internshala: work-from-home internships (stipend shown)',
   unstop: 'Unstop: online internships with stipend',
@@ -176,10 +176,13 @@ const SOURCE = {
   reddit: 'Reddit internship posts (needs Serper key)',
   hn: 'Hacker News "Who is hiring", remote intern posts',
   yc: 'YC startups, fully remote, within the size limit',
+  news: 'Just funded or just launched: small startups in the news, no job post needed (needs Serper key)',
   antler: 'Antler-backed early-stage startups (cold outreach)',
   producthunt: 'Product Hunt launches this week (needs key)'};
-const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile', contacts: 'Find who to email',
-  draft: 'Write the emails', push: 'Save drafts to Gmail automatically'};
+const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile',
+  sheet: 'Add good fits to the Google Sheet (I fill the emails)', contacts: 'Find who to email (old flow)',
+  draft: 'Write the emails (old flow)', push: 'Save drafts to Gmail (old flow)',
+  sheetdraft: 'Draft emails for sheet rows where I filled the email (also runs nightly at 9:30 PM)'};
 const CONF = {verified: ['verified', 'good'], found: ['found', ''], pattern: ['format', ''], guess: ['guess', 'warn']};
 
 let leads = [], filter = 'all', open = null, lastLogLen = -1, wasRunning = false, formsFilled = false;
@@ -280,7 +283,7 @@ function openLead(id) {
 // ---- run ----
 function fillRunForm(s) {
   $('#sources').innerHTML = s.sources.map(k => `<label><input type="checkbox" value="${k}" checked> ${SOURCE[k] || k}</label>`).join('');
-  $('#stages').innerHTML = Object.keys(STAGE).map(k => `<label><input type="checkbox" value="${k}" ${k === 'push' ? '' : 'checked'}> ${STAGE[k]}</label>`).join('');
+  $('#stages').innerHTML = Object.keys(STAGE).map(k => `<label><input type="checkbox" value="${k}" ${['contacts', 'draft', 'push'].includes(k) ? '' : 'checked'}> ${STAGE[k]}</label>`).join('');
 }
 $('#runbtn').onclick = e => guard(e.target, async () => {
   const picked = sel => [...document.querySelectorAll(sel + ' input:checked')].map(i => i.value);

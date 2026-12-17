@@ -324,7 +324,7 @@ def _sources():
     import sources
     return {"internshala": internshala, "unstop": unstop, "wellfound": wellfound, "cutshort": cutshort,
             "careers": ats_interns, "linkedin": sources.linkedin, "social": sources.social, "reddit": sources.reddit, "hn": sources.hn,
-            "yc": lambda profile, log: sources.yc(profile, log, max_team()), "antler": antler,
+            "yc": lambda profile, log: sources.yc(profile, log, max_team()), "news": sources.news, "antler": antler,
             "producthunt": sources.producthunt}
 
 

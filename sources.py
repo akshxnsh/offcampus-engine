@@ -440,6 +440,76 @@ def linkedin(profile, log):
     return _post_leads(results, "linkedin", log, batch=6) if results else []
 
 
+# --- In the news: recent small funding rounds and product launches (no hiring signal needed) --
+
+def news_search(query, n=20):
+    """Google News results from the last month via Serper: [{title, url, snippet, source, date}]."""
+    key = os.getenv("SERPER_API_KEY")
+    if not key:
+        return []
+    try:
+        r = http.post("https://google.serper.dev/news", json={"q": query, "num": n, "tbs": "qdr:m"},
+                      headers={"X-API-KEY": key})
+        return [{"title": o.get("title", ""), "url": o.get("link", ""), "snippet": o.get("snippet", ""),
+                 "source": o.get("source", ""), "date": o.get("date", "")} for o in r.json().get("news", [])]
+    except Exception:
+        return []
+
+
+NEWS_PROMPT = (
+    "These are news items. For each one about a specific SMALL company that builds software (any country), extract "
+    "it. Small means: raised a pre-seed, seed, angel or Series A round, or launched a product, or is otherwise clearly "
+    "a young or small team. Skip Series B or later, public or well-known large companies, investors and funds, "
+    "non-software businesses with no software product, and roundups that name no single company. "
+    'Return JSON: {"items":[{"i":<item number>,"company":"<name>","event":"<what happened, e.g. raised $2M seed, '
+    'launched X>","builds":"<what the company makes, one line>","country":"<country if stated>"}]}')
+
+
+def news(profile, log):
+    """Startups that were just funded or just launched something. They post no internships, which is the point:
+    a short cold email lands while they are growing and before they hire through formal channels."""
+    funding = ['startup raises "pre-seed"', 'startup raises "seed round"', 'AI startup raises seed funding',
+               'startup "angel round" India', 'Indian startup raises seed funding', 'SaaS startup secures seed funding',
+               'startup raises pre-seed UK OR Europe', 'developer tools startup raises seed']
+    launches = ['startup launches AI platform', 'AI-native platform launch startup', 'startup unveils AI product']
+    items = {}
+    for q in funding + launches:
+        for r in news_search(q):
+            items.setdefault(r["url"], r)
+    for q in ['site:einpresswire.com AI startup launches platform', 'site:natlawreview.com/press-releases AI launches',
+              'site:prnewswire.com AI startup launches seed']:
+        for r in search(q, 10, recent=True):  # press-release wires, where small companies announce themselves
+            items.setdefault(r["url"], {**r, "source": "press release", "date": ""})
+    seen = {row["signal_url"] for row in db.leads("source='news'")}
+    results = [r for u, r in items.items() if u not in seen][:90]
+    log(f"  {len(items)} news items, {len(results)} new; extracting companies")
+    leads = []
+    for start in range(0, len(results), 15):
+        chunk = results[start:start + 15]
+        out = llm.chat_json(NEWS_PROMPT, "\n".join(f'{i}. [{r["source"]}, {r["date"]}] {r["title"]} :: {r["snippet"]}'
+                                                   for i, r in enumerate(chunk)), max_tokens=2500, log=log)
+        for it in out.get("items", []):
+            try:
+                r = chunk[int(it["i"])]
+            except (KeyError, ValueError, IndexError, TypeError):
+                continue
+            name = str(it.get("company") or "").strip()
+            if not name or GENERIC_COMPANY_RE.search(name):
+                continue
+            builds, event = str(it.get("builds") or ""), str(it.get("event") or "in the news")
+            domain = resolve_domain(name, hint=builds)
+            if not domain:
+                continue
+            leads.append({
+                "name": name, "domain": domain, "website": f"https://{domain}", "description": builds,
+                "location": it.get("country") or None, "team_size": None, "source": "news",
+                "signal": f"In the news: {event[:90]}", "signal_url": r["url"],
+                "context": f'{r["title"]}. {r["snippet"]} {builds}'[:1500],
+            })
+    ranked = sorted(leads, key=lambda l: keyword_hits(f'{l["description"]} {l["context"]}', profile), reverse=True)
+    return list({l["domain"]: l for l in ranked}.values())
+
+
 def reddit(profile, log):
     """Reddit hiring threads (Reddit blocks direct API access, so this goes through web search)."""
     roles = (profile.get("target_roles") or ["software engineer"])[:2]

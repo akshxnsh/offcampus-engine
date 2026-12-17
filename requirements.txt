@@ -8,3 +8,4 @@ feedparser
 beautifulsoup4
 dnspython
 ddgs
+gspread

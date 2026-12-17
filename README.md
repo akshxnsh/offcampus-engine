@@ -52,6 +52,8 @@ Internship listings (each is a real open role):
 
 Startups to cold-email (may have no posted internship):
 - **yc**: Y Combinator companies flagged as hiring, fully remote, within the size limit
+- **news**: small software companies that just raised a pre-seed / seed / angel round or just launched a product
+  (Google News, last month, plus press-release sites). No job post needed: these are cold-outreach targets.
 - **antler**: Antler-backed pre-seed and seed startups from 2023 on, any country, best skill match first
 - **producthunt**: tech products launched in the last 7 days (needs `PRODUCT_HUNT_TOKEN`)
 
@@ -85,6 +87,21 @@ Cheapest first (`emails.py`):
 Each recipient shows its label: `verified` (server or finder confirmed), `found` (seen in public), `format` (company
 format applied), `guess` (first-name guess, may bounce), and the drawer says where the address came from.
 
+## Sheet flow (default)
+
+1. **Run** (Find new startups, Score fit, Add good fits to the Google Sheet) appends each good fit to the sheet:
+   Company, Website, Role, Stipend, Why now, Fit, Why it fits, Link.
+2. You fill **Email** (and **Name** if you know it) for the companies you want to write to.
+3. Every night at 9:30 PM a Windows scheduled task (`nightly.py`, task "OffCampus Engine - nightly drafts") writes the
+   email for each filled row, saves it to Gmail Drafts with the resume attached, and stamps **Draft**. Log:
+   `data/nightly.log`. The same step is on the Run page if you want it now.
+4. You send from Gmail. The **Status** column is never written by the engine; it's for tracking replies.
+
+Setup: a Google Cloud service account with the Sheets API enabled, its JSON key in `data/`, the sheet shared with the
+service account's address as Editor, and `SHEET_ID` + `GOOGLE_SERVICE_ACCOUNT_FILE` in `.env`.
+
+The older flow (find the recipient, write and save the draft automatically) is still on the Run page, unticked.
+
 ## Groq limits
 
 Defaults assume the free tier: 30 requests/min, 8K tokens/min, 200K tokens/day per model. The app
@@ -93,5 +110,5 @@ unfinished leads continue on the next run. The header shows tokens used in the l
 
 ## Files
 
-`app.py` web API · `pipeline.py` the workflow and prompts · `interns.py` internship sources · `sources.py` shared search helpers and other sources · `contacts.py` who to email · `emails.py` address finding ·
+`app.py` web API · `pipeline.py` the workflow and prompts · `interns.py` internship sources · `sources.py` shared search helpers and other sources · `sheet.py` the outreach sheet · `nightly.py` nightly drafting · `contacts.py` who to email · `emails.py` address finding ·
 `llm.py` Groq client · `gmail.py` draft upload · `db.py` SQLite · `static/index.html` UI · `data/` your local database and resume (not committed)

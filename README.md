@@ -59,12 +59,27 @@ roles go into the lead so scoring and the email can mention a real role.
 
 ## Who gets the email
 
-There is no fixed rule. Candidates come from the internship post, the company website, YC founder pages and a
-LinkedIn search for founders, engineering leads and engineers, and recruiters / HR at the company. The person
-who posted the internship always wins; otherwise the AI picks whoever most likely handles interns there and the
-app shows why. People without a published address get a `first@domain` guess when the domain accepts mail.
-Every recipient carries a confidence label: `found` (published somewhere) or `guess` (may bounce). Apollo
-supplies the headcount; companies above the size limit are dropped.
+There is no fixed rule. Candidates come from the internship post, named people on the company website, GitHub
+committers, the web, Hunter, YC founder pages and a LinkedIn search for founders, engineering leads and engineers,
+and recruiters / HR. The person who posted the internship always wins; otherwise the AI picks whoever most likely
+handles interns there and the app shows why. General inboxes (hello@, info@) are never used; careers@ only when no
+person is found. Apollo supplies the headcount; companies above the size limit are dropped.
+
+## How addresses are found
+
+Cheapest first (`emails.py`):
+
+1. **GitHub commits**: addresses people at the company use in commits to its public repos.
+2. **The web**: Google results that mention `@company.com` (talks, blogs, press, old job posts).
+3. **Company format**: any real address shows the format (`first@`, `first.last@`, `flast@`, ...), which is then
+   applied to the people found on LinkedIn. If none is public, one Hunter credit gives the format.
+4. **Mail-server check**: the app asks the company's mail server whether the chosen address exists (nothing is
+   sent). Works on many servers; catch-all servers and Outlook-hosted ones won't say.
+5. **Finder services**, only for the chosen person and only if still uncertain: Prospeo, Hunter, Snov.io (keys in
+   `.env`, each with a monthly credit cap).
+
+Each recipient shows its label: `verified` (server or finder confirmed), `found` (seen in public), `format` (company
+format applied), `guess` (first-name guess, may bounce), and the drawer says where the address came from.
 
 ## Groq limits
 
@@ -74,5 +89,5 @@ unfinished leads continue on the next run. The header shows tokens used in the l
 
 ## Files
 
-`app.py` web API · `pipeline.py` the workflow and prompts · `interns.py` internship sources · `sources.py` shared search helpers and other sources · `contacts.py` email finding ·
+`app.py` web API · `pipeline.py` the workflow and prompts · `interns.py` internship sources · `sources.py` shared search helpers and other sources · `contacts.py` who to email · `emails.py` address finding ·
 `llm.py` Groq client · `gmail.py` draft upload · `db.py` SQLite · `static/index.html` UI · `data/` your local database and resume (not committed)

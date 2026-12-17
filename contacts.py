@@ -1,9 +1,11 @@
 """Find who to email at a company, and pick the best recipient for its size.
 
-Candidates: the person who posted the internship, emails on the company website, YC founders, and
-founders / engineers / recruiters found on LinkedIn. People without a published address get a
-first-name@domain guess (labelled "guess") when the domain accepts mail. The post author wins;
-otherwise the LLM picks the most relevant person and says why. Apollo (if APOLLO_API_KEY is set)
+Candidates: the person who posted the internship, named people on the company website, GitHub committers and
+addresses found on the web (see emails.py), Hunter's people, YC founders, and founders / engineers / recruiters
+found on LinkedIn. People without an address get the company's email format when it is known ("pattern"), else a
+first-name@domain guess. General inboxes (hello@, info@) are never used; careers@ only when no person is found.
+The post author wins; otherwise the LLM picks the most relevant person and says why, and the chosen address is then
+checked with the mail server and, if still uncertain, the free-tier finder services. Apollo (if APOLLO_API_KEY is set)
 supplies the headcount (companies over the size limit are dropped) and open roles.
 """
 import html
@@ -15,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import dns.resolver
 
 import db
+import emails
 import llm
 from sources import DEV_RE, EMAIL_RE, http, search, text_of
 
@@ -56,7 +59,7 @@ def from_website(domain):
             if local in HIRING_INBOX:
                 found[email] = {"name": "", "title": "Careers / hiring inbox", "email": email, "conf": "found", "src": "website"}
             elif local in GENERAL_INBOX:
-                found[email] = {"name": "", "title": "General inbox", "email": email, "conf": "found", "src": "website"}
+                continue  # hello@ / info@ are support inboxes nobody reads for this
             elif re.fullmatch(r"[a-z]+(\.[a-z]+)?", local) and local not in {
                     "support", "sales", "press", "privacy", "legal", "security", "noreply", "abuse", "billing",
                     "help", "media", "partners", "admin", "webmaster", "example", "name", "email", "you"}:
@@ -119,7 +122,7 @@ def linkedin_people(company):
 
 def first_name(full_name):
     """'T. Patrick Walsh' -> 'patrick'; returns '' when no usable first name."""
-    for token in INVISIBLE_RE.sub("", full_name).split():
+    for token in emails.ascii_name(INVISIBLE_RE.sub("", full_name)).split():
         token = re.sub(r"[^a-z]", "", token.lower())
         if len(token) >= 2:
             return token
@@ -183,15 +186,16 @@ def rank(contact, size):
     title = contact.get("title") or ""
     founder, eng, hr = FOUNDER_RE.search(title), ENG_RE.search(title), HR_RE.search(title)
     role = (3 if founder else 2 if eng else 1 if hr else 0) if size <= 30 else (3 if hr or eng else 2 if founder else 0)
-    conf = {"verified": 3, "found": 2, "guess": 1}[contact["conf"]]
+    conf = {"verified": 3, "found": 2, "pattern": 1.5, "guess": 1}.get(contact["conf"], 1)
     return role * 2 + conf + (10 if contact.get("src") == "post" else 0)
 
 
 PICK_PROMPT = """A student is cold-emailing a startup to ask for a remote developer internship. Pick the ONE person
 (or inbox) most likely to read the email and act on it. There is no fixed rule: at a tiny team a founder or CTO
 usually decides; at a larger startup a recruiter, talent or HR person, or an engineering lead / senior engineer in
-the relevant team often handles interns; a careers inbox is fine when no suitable person is listed; a general
-"hello@" inbox is a last resort. Prefer addresses marked "found" over "guess" when the people are equally relevant.
+the relevant team often handles interns; a careers inbox is only a last resort when no suitable person is listed.
+Address quality, best first: verified (mail server or finder confirmed it), found (seen in public: GitHub commits, the
+web, a job post), pattern (company's known email format), guess. Prefer the better address when people are equally relevant.
 Return JSON: {"pick": <number>, "reason": "<one short sentence>"}"""
 
 
@@ -217,13 +221,41 @@ def pick(lead, contacts, size, log):
     return best, "Best match by title"
 
 
+def _resolve(c, domain, company, log):
+    """Make the chosen contact's address as certain as possible: mail-server check, then finder services."""
+    if c["conf"] == "verified":
+        return
+    tries = [c["email"]] if c["conf"] == "found" else list(dict.fromkeys(filter(None, [c["email"]] + [
+        emails.apply(p, c["name"], domain) for p in ("{first}", "{first}.{last}", "{f}{last}", "{first}{last}")])))
+    if tries:
+        checked = emails.smtp_check(domain, tries)
+        ok = [e for e in tries if checked[e]]
+        if ok:
+            c.update(email=ok[0], conf="verified", how=f'{c.get("how") or "format guess"}, mail server confirmed')
+            return
+        if c["conf"] == "found" or (c["conf"] == "pattern" and checked[c["email"]] is None):
+            return  # public addresses and a known company format are good enough when the server will not say
+    if not c.get("name") or c.get("src") == "website":
+        return
+    for service, find in (("Prospeo", lambda: emails.prospeo_find(domain, c["name"], company)),
+                          ("Hunter", lambda: emails.hunter_find(domain, c["name"])),
+                          ("Snov.io", lambda: emails.snov_find(domain, c["name"]))):
+        hit = find()
+        if hit:
+            c.update(email=hit[0], conf="verified" if hit[1] else "found", how=service)
+            log(f"  {service} found {hit[0]}")
+            return
+
+
 def find(lead, log, max_team=200):
     """Returns (contacts with the chosen one first, extra) where extra has 'context', 'team_size' and 'reason'."""
     domain = lead.get("domain")
     contacts = []
     for c in lead.get("contacts") or []:  # posts sometimes give "a@x.com / b@gmail.com"; keep the first real address
+        if c.get("src", "post") != "post":
+            continue  # left over from an earlier contact search; rebuild those
         found = EMAIL_RE.findall(c.get("email") or "")
-        contacts.append({**c, "email": found[0] if found else ""})
+        contacts.append({**c, "email": found[0] if found else "", "how": "in the post" if found else ""})
     extra = {"context": "", "team_size": None, "reason": ""}
     if not domain:
         contacts = [c for c in contacts if c.get("email")]
@@ -240,27 +272,56 @@ def find(lead, log, max_team=200):
         return [], extra  # the caller marks it as too big
 
     site_contacts, homepage = from_website(domain)
-    contacts += site_contacts
     if homepage:
         notes.insert(0, f"From their website: {homepage}")
     extra["context"] = "\n\n".join(n for n in notes if n)
+    inboxes = [{**c, "how": "company website"} for c in site_contacts if not c["name"]]
+    contacts += [{**c, "how": "company website"} for c in site_contacts if c["name"]]
+
+    # people with a real address: GitHub committers and addresses mentioned on the web
+    for p in emails.github_people(domain, lead["name"], log):
+        contacts.append({"name": p["name"], "title": f'Commits to their GitHub ({p["commits"]} recent commits)',
+                         "email": p["email"], "conf": "found", "src": "github", "how": "GitHub commit"})
+    for e in emails.web_emails(domain):
+        contacts.append({"name": e.split("@")[0].split(".")[0].title(), "title": "Address found on the web",
+                         "email": e, "conf": "found", "src": "web", "how": "Google result"})
+    known = [(c["name"], c["email"]) for c in contacts if c.get("email") and c.get("name") and c["conf"] != "guess"]
+    fmt = emails.infer_pattern(known)
+    if not fmt:  # nothing public yet: one Hunter credit gives the format and named people
+        fmt, hpeople = emails.hunter_domain(domain, log)
+        for p in hpeople:
+            contacts.append({"name": p["name"], "title": p["title"] or "Listed by Hunter", "email": p["email"],
+                             "conf": "verified" if p["verified"] else "found", "src": "hunter", "how": "Hunter"})
 
     people = [{**p, "src": "yc"} for p in (yc_founders(lead["signal_url"]) if lead.get("source") == "yc" else [])]
     people += [{**p, "src": "linkedin"} for p in linkedin_people(lead["name"])]
     mx = has_mx(domain)
     for p in people:
-        contacts.append({**p, "name": INVISIBLE_RE.sub("", p["name"]).strip(), "email": "", "conf": "guess"})
-    # people without an address get first@domain when the domain accepts mail
-    for c in contacts:
-        if not c.get("email") and c.get("name") and mx and first_name(c["name"]):
-            c["email"] = f'{first_name(c["name"])}@{domain}'
+        name = INVISIBLE_RE.sub("", p["name"]).strip()
+        same = next((c for c in contacts if c.get("email") and same_name(c.get("name"), name)), None)
+        if same:  # LinkedIn gives the better title for someone we already have an address for
+            same.update(name=name, title=p["title"], src=p["src"])
+            continue
+        contacts.append({**p, "name": name, "email": "", "conf": "guess"})
+    for c in contacts:  # people without an address: the company format if known, else first@domain
+        if not c.get("email") and c.get("name") and mx:
+            if fmt and emails.apply(fmt, c["name"], domain):
+                c.update(email=emails.apply(fmt, c["name"], domain), conf="pattern", how=f"company format {fmt}")
+            elif first_name(c["name"]):
+                c.update(email=f'{first_name(c["name"])}@{domain}', how="first-name guess")
     unique = {}
     for c in contacts:
         if c.get("email"):
             unique.setdefault(c["email"].lower(), c)
-    contacts = list(unique.values())[:12]
+    contacts = list(unique.values())[:12] or inboxes  # careers@ only when no person was found
     if not contacts:
         return [], extra
     best, extra["reason"] = pick(lead, contacts, size, log)
     contacts.insert(0, contacts.pop(best))
+    _resolve(contacts[0], domain, lead["name"], log)
+    extra["reason"] = f'{extra["reason"]} Address: {contacts[0].get("how") or "?"}.'.strip()
     return contacts, extra
+
+
+def same_name(a, b):
+    return emails.same_person(a or "", b or "")

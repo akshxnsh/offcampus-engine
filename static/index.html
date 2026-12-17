@@ -179,7 +179,7 @@ const SOURCE = {
   producthunt: 'Product Hunt launches this week (needs key)'};
 const STAGE = {discover: 'Find new startups', score: 'Score fit against my profile', contacts: 'Find who to email',
   draft: 'Write the emails', push: 'Save drafts to Gmail automatically'};
-const CONF = {verified: ['verified', 'good'], found: ['found', ''], guess: ['guess', 'warn']};
+const CONF = {verified: ['verified', 'good'], found: ['found', ''], pattern: ['format', ''], guess: ['guess', 'warn']};
 
 let leads = [], filter = 'all', open = null, lastLogLen = -1, wasRunning = false, formsFilled = false;
 
@@ -240,7 +240,7 @@ function openLead(id) {
       <input type="text" id="dname" placeholder="Name" value="${esc(l.to_name || '')}">
       <input type="text" id="demail" placeholder="email@company.com" value="${esc(l.to_email || '')}">
     </div>
-    ${l.to_conf === 'guess' ? '<p class="sub"><span class="tag warn">guess</span> This address is a first-name pattern guess. It may bounce; verify it or pick another recipient.</p>' : ''}
+    ${l.to_conf === 'guess' ? '<p class="sub"><span class="tag warn">guess</span> This address is a first-name guess (no company format or confirmation found). It may bounce; verify it or pick another recipient.</p>' : ''}
     <label class="f">Subject</label>
     <input type="text" id="dsubject" value="${esc(l.subject || '')}">
     <label class="f">Body <span id="dwords" style="font-weight:400"></span></label>

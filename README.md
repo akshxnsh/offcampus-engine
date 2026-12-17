@@ -90,7 +90,7 @@ format applied), `guess` (first-name guess, may bounce), and the drawer says whe
 ## Sheet flow (default)
 
 1. **Run** (Find new startups, Score fit, Add good fits to the Google Sheet) appends each good fit to the sheet:
-   Company, Website, Role, Stipend, Why now, Fit.
+   Company, Website, Role, Stipend, Why now, Fit, Why it fits.
 2. You fill **Email** (and **Name** if you know it) for the companies you want to write to.
 3. Every night at 9:30 PM a Windows scheduled task (`nightly.py`, task "OffCampus Engine - nightly drafts") writes the
    email for each filled row it has not drafted yet and saves it to Gmail Drafts with the resume attached. Log:

@@ -13,7 +13,8 @@ import db
 import pipeline
 from sources import EMAIL_RE, domain_of
 
-HEADERS = ["Company", "Website", "Role", "Stipend", "Why now", "Fit", "Name (optional)", "Email", "Status", "Added"]
+HEADERS = ["Company", "Website", "Role", "Stipend", "Why now", "Fit", "Why it fits", "Name (optional)", "Email",
+           "Status", "Added"]
 
 
 def _ws():
@@ -22,7 +23,7 @@ def _ws():
     ws = gc.open_by_key(os.environ["SHEET_ID"]).sheet1
     if ws.row_values(1) != HEADERS:
         ws.update([HEADERS], "A1")
-        ws.format("A1:J1", {"textFormat": {"bold": True}})
+        ws.format("A1:K1", {"textFormat": {"bold": True}})
         ws.freeze(rows=1)
     return ws
 
@@ -42,7 +43,7 @@ def add_leads(log=print):
             added.append(l["id"])
             continue
         rows.append([pipeline.short_name(l["name"]), l["website"] or "", l["role"] or "", l["stipend"] or "",
-                     l["signal"] or "", l["fit_score"] or "", "", "", "", today])
+                     l["signal"] or "", l["fit_score"] or "", l["fit_reason"] or "", "", "", "", today])
         added.append(l["id"])
     if rows:
         ws.append_rows(rows, value_input_option="RAW")

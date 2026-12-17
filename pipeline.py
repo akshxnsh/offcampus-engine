@@ -189,7 +189,9 @@ Rules:
 - End the body with the ask. Do NOT write a sign-off, the candidate's name, or any contact details or links: they are
   added automatically.
 - Use ONLY facts from the candidate profile and the company facts. Never invent metrics, products, features,
-  mutual connections, having used their product, news, URLs or profile links.
+  mutual connections, having used their product, news, URLs or profile links. Never claim to know the company's
+  tech stack, architecture or plans (e.g. "the stack you use", "your recommendation engine") unless the company
+  facts state them.
 - Do NOT write a greeting line; it is added automatically. Separate paragraphs with a blank line.
 - Match the recipient: to a founder or CTO write as a builder to a builder; to an engineer, talk about the work and
   ask if they could point you to the right person or loop in their team; to HR, talent or a careers inbox be a little
@@ -221,7 +223,7 @@ def write_draft(lead, profile, used=None):
 def plain(text):
     """Swap typographic characters that render badly in plain-text email for ASCII ones."""
     for a, b in {"‑": "-", "‐": "-", "–": "-", "—": ", ", "‘": "'", "’": "'",
-                 "“": '"', "”": '"', " ": " ", " ": " ", "‏": "", "‎": ""}.items():
+                 "“": '"', "”": '"', "résumé": "resume", "Résumé": "Resume", " ": " ", " ": " ", "‏": "", "‎": ""}.items():
         text = text.replace(a, b)
     return text.strip()
 
@@ -252,7 +254,7 @@ def greeting(lead):
     first = contacts.first_name(to_name)
     if not first:
         local = re.split(r"[._\-+]", (lead.get("to_email") or "@").split("@")[0].lower())[0]
-        if re.fullmatch(r"[a-z]{3,15}", local) and local not in INBOX_WORDS and local not in core:
+        if re.fullmatch(r"[a-z]{3,9}", local) and local not in INBOX_WORDS and local not in core:  # longer = a handle
             first = local
     return f"Hi {first.title()}," if first else f"Hi {company} team,"
 

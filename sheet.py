@@ -64,33 +64,45 @@ def _lead_for(row, col):
 
 
 def draft_filled(log=print):
-    """For each row with an Email the engine has not drafted for that company yet: write the email and save it to
-    Gmail Drafts. Problems go to the log (data/nightly.log or the Run page), never into the sheet."""
+    """For each address in a row's Email cell (one or several, separated by commas) that the engine has not drafted
+    for yet: write an email to that person and save it to Gmail Drafts, one draft per person. Names in the Name cell,
+    comma-separated in the same order, are used for the greetings. Problems go to the log, never into the sheet."""
     rows = _ws().get_all_values()[1:]
     col = {h: i for i, h in enumerate(HEADERS)}
     profile = db.get_setting("profile")
+    drafted = db.get_setting("sheet_drafted") or {}  # lead id -> addresses already drafted for
     used, done = {}, 0
     for row in rows:
         row += [""] * (len(HEADERS) - len(row))
-        email, company = row[col["Email"]].strip(), row[col["Company"]].strip()
-        if not email:
+        cell, company = row[col["Email"]].strip(), row[col["Company"]].strip()
+        if not cell:
+            continue
+        emails = list(dict.fromkeys(e.strip(".").lower() for e in EMAIL_RE.findall(cell)))
+        if not emails:
+            log(f"  {company}: not drafted, '{cell}' has no valid email address")
             continue
         lead = _lead_for(row, col)
         if not lead:
             log(f"  {company}: not drafted, no matching company in the engine")
             continue
-        if lead["status"] == "pushed" and (lead["to_email"] or "").lower() == email.lower():
-            continue  # already drafted for this address
-        if not EMAIL_RE.fullmatch(email):
-            log(f"  {company}: not drafted, '{email}' does not look like an email address")
-            continue
-        db.update_lead(lead["id"], to_email=email, to_name=row[col["Name (optional)"]].strip(), to_title="",
-                       to_conf="found", role=row[col["Role"]].strip() or lead["role"])
-        try:
-            pipeline.write_draft(db.leads("id=?", (lead["id"],))[0], profile, used)
-            pipeline.push_one(db.leads("id=?", (lead["id"],))[0])
+        names = [n.strip() for n in row[col["Name (optional)"]].split(",")]
+        have = set(drafted.get(str(lead["id"]), []))
+        if lead["status"] == "pushed" and lead["to_email"]:
+            have.add(lead["to_email"].lower())
+        for i, email in enumerate(emails):
+            if email in have:
+                continue
+            db.update_lead(lead["id"], to_email=email, to_name=names[i] if i < len(names) else "", to_title="",
+                           to_conf="found", role=row[col["Role"]].strip() or lead["role"])
+            try:
+                pipeline.write_draft(db.leads("id=?", (lead["id"],))[0], profile, used)
+                pipeline.push_one(db.leads("id=?", (lead["id"],))[0])
+            except Exception as e:
+                log(f"  {company}: not drafted for {email}, {e}")
+                continue
+            have.add(email)
+            drafted[str(lead["id"])] = sorted(have)
+            db.set_setting("sheet_drafted", drafted)
             done += 1
             log(f"  Drafted {company} -> {email}")
-        except Exception as e:
-            log(f"  {company}: not drafted, {e}")
     log(f"  Sheet: {done} new Gmail drafts")

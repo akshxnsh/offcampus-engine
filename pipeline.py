@@ -191,7 +191,8 @@ Rules:
 - Use ONLY facts from the candidate profile and the company facts. Never invent metrics, products, features,
   mutual connections, having used their product, news, URLs or profile links. Never claim to know the company's
   tech stack, architecture or plans (e.g. "the stack you use", "your recommendation engine") unless the company
-  facts state them.
+  facts state them. If the company facts are thin, keep the first line to what they say (e.g. "Bites is building
+  an AI-native food-ordering platform") and the help sentence general; do not fill gaps with guesses.
 - Do NOT write a greeting line; it is added automatically. Separate paragraphs with a blank line.
 - Match the recipient: to a founder or CTO write as a builder to a builder; to an engineer, talk about the work and
   ask if they could point you to the right person or loop in their team; to HR, talent or a careers inbox be a little

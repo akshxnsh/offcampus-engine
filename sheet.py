@@ -11,7 +11,7 @@ import time
 
 import db
 import pipeline
-from sources import EMAIL_RE, domain_of
+from sources import EMAIL_RE, domain_of, search
 
 HEADERS = ["Company", "Website", "Role", "Stipend", "Why now", "Fit", "Why it fits", "Name (optional)", "Email",
            "Status", "Added"]
@@ -63,6 +63,19 @@ def _lead_for(row, col):
     return found[0] if found else None
 
 
+def _with_web_facts(lead):
+    """News and post leads carry only a headline, and a model fills thin facts with guesses. Add a few search
+    snippets about the company (once; they are saved on the lead) so the email can name real details."""
+    ctx = lead["context"] or ""
+    if len(ctx) > 600 or "From the web:" in ctx:
+        return lead
+    results = search(f'"{pipeline.short_name(lead["name"])}" {lead["description"] or ""}', 6)
+    lines = [f'- {r["title"]}: {r["snippet"]}' for r in results if r["snippet"]]
+    if lines:
+        db.update_lead(lead["id"], context=ctx + "\n\nFrom the web:\n" + "\n".join(lines))
+    return db.leads("id=?", (lead["id"],))[0]
+
+
 def draft_filled(log=print):
     """For each address in a row's Email cell (one or several, separated by commas) that the engine has not drafted
     for yet: write an email to that person and save it to Gmail Drafts, one draft per person. Names in the Name cell,
@@ -85,6 +98,7 @@ def draft_filled(log=print):
         if not lead:
             log(f"  {company}: not drafted, no matching company in the engine")
             continue
+        lead = _with_web_facts(lead)
         names = [n.strip() for n in row[col["Name (optional)"]].split(",")]
         have = set(drafted.get(str(lead["id"]), []))
         if lead["status"] == "pushed" and lead["to_email"]:

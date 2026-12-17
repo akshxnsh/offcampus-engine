@@ -77,46 +77,88 @@ HINT_STOP = {"startup", "company", "platform", "based", "powered", "for", "and",
              "with", "firm", "brand", "new", "that", "its", "their", "from"}
 
 
+GENERIC_HINT = {"ai", "native", "software", "app", "apps", "tool", "tools", "solution", "solutions", "enterprise",
+                "data", "digital", "technology", "tech", "service", "services", "online", "business", "management",
+                "system", "systems", "smart", "cloud", "teams", "users", "customers", "automation", "intelligence",
+                "agent", "agents", "agentic", "product", "products", "security", "secure", "modern", "global",
+                "provider", "helps", "using", "built", "developer", "developers", "api", "infrastructure"}
+
+
 def resolve_domain(name, hint=""):
     """Company name -> website domain.
 
     Without a hint: Clearbit's free autocomplete, exact name matches only.
-    With a hint (what the company does): also tries name.ai/.com/... and keeps the first candidate whose
-    homepage actually talks about the hinted things, so a same-named company is not picked by mistake.
+    With a hint (what the company does): candidates come from a Google search for the name plus the hint, Clearbit
+    and name.ai/.com/... guesses. Each candidate's homepage must name the company and talk about the hinted things;
+    the one that matches the hint best wins (for a distinctive name, a site at exactly name.tld is the fallback). Words every tech homepage uses ("AI", "data", "platform") count for
+    little, so a same-named company in another business (hardshell.com, a body-armour maker, for Hardshell the AI
+    security startup) loses to the right one, and nothing is returned rather than a wrong guess.
     """
     norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
-    candidates = []
+    clearbit = []
     try:
         suggestions = http.get("https://autocomplete.clearbit.com/v1/companies/suggest", params={"query": name}).json()
-        candidates = [s["domain"] for s in suggestions if norm(s["name"]) == norm(name)]
+        clearbit = [s["domain"] for s in suggestions if norm(s["name"]) == norm(name)]
     except Exception:
         pass
     words = [w for w in dict.fromkeys(re.findall(r"[a-z]{2,}", hint.lower())) if w not in HINT_STOP]
     if not words:
-        return candidates[0] if candidates else ""
+        return clearbit[0] if clearbit else ""
+    special = [w for w in words if w not in GENERIC_HINT]
+    generic = [w for w in words if w in GENERIC_HINT]
 
-    core = norm(NAME_SUFFIX_RE.sub("", name))
+    core = norm(NAME_SUFFIX_RE.sub("", name)) or norm(name)
+    candidates = []
+    def exact(d):
+        """dealercopilot.ai for DealerCopilot; not easybites.in for Bites, not meetings.embo.org for Embo."""
+        labels = d.split(".")
+        if labels[-2] in ("co", "com", "org", "net", "ac") and len(labels) >= 3:
+            labels = labels[:-1]  # name.co.in, name.com.au
+        return len(labels) == 2 and norm(labels[0]) in (norm(name), core)
+    if os.getenv("SERPER_API_KEY") and len(core) >= 3:
+        for query in (f'"{name}" {hint}', f'"{name}" {" ".join(special[:3])} official website'):
+            candidates += [d for d in (domain_of(r["url"]) for r in search(query, 8)) if exact(d)]
+            if candidates:
+                break  # Google results vary between runs; a second query only when the first found no site
+    candidates += clearbit
     for slug in dict.fromkeys([norm(name), core]):
         if len(slug) >= 4:
-            candidates += [slug + tld for tld in (".ai", ".com", ".io", ".in", ".co")]
-    if os.getenv("SERPER_API_KEY"):
-        candidates += [d for d in (domain_of(r["url"]) for r in search(f"{name} {hint} official website", 5))
-                       if core and core in norm(d)]
-    candidates = list(dict.fromkeys(candidates))
+            candidates += [slug + tld for tld in (".ai", ".com", ".io", ".co", ".in")]
+    candidates = [d for d in dict.fromkeys(candidates) if d]
+    # weak fallback, only for distinctive names (many companies share "Foil" or "Bites"): a site at exactly
+    # name.tld whose homepage names the company, used when no candidate matches the description
+    fallback = {d for d in candidates if exact(d)} if len(core) >= 7 else set()
 
-    def talks_about_it(domain):
+    def has(page, w):
+        return bool(re.search(rf"\b{re.escape(w)}s?\b", page))
+
+    def score(domain):
         try:
-            r = http.get(f"https://{domain}", timeout=6)
-            page = text_of(r.text).lower() if r.status_code == 200 else ""
+            r = http.get(f"https://{domain}", timeout=8)
+            html = r.text if r.status_code == 200 else ""
+            # pages built by JavaScript have little text; their title and meta descriptions still say what they do
+            meta = " ".join(re.findall(r'<meta[^>]+content="([^"]{20,})"', html))
+            page = f"{text_of(html)} {meta}".lower()
         except Exception:
-            return False
-        return sum(bool(re.search(rf"\b{re.escape(w)}\b", page)) for w in words) >= min(2, len(words))
+            return -1
+        if core not in norm(page):
+            return -1  # the homepage does not even name the company
+        s_hits = sum(has(page, w) for w in special)
+        g_hits = sum(has(page, w) for w in generic)
+        if len(special) >= 2:
+            enough = s_hits >= 2
+        elif special:  # one specific word ("trust") is easy to hit by chance: also need a generic one
+            enough = s_hits == 1 and (g_hits >= 1 or not generic)
+        else:
+            enough = g_hits >= min(2, len(generic))
+        if enough:
+            return 3 * s_hits + g_hits
+        return 0 if domain in fallback else -1
 
     with ThreadPoolExecutor(8) as pool:
-        for domain, good in zip(candidates, pool.map(talks_about_it, candidates)):
-            if good:
-                return domain
-    return ""
+        scores = list(pool.map(score, candidates))
+    best = max(range(len(candidates)), key=lambda i: (scores[i], -i), default=None)
+    return candidates[best] if best is not None and scores[best] >= 0 else ""
 
 
 def search(query, n=10, recent=False):

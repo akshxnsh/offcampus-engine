@@ -4,6 +4,7 @@ A lead is a dict: name, domain, website, description, location, team_size, sourc
 signal (why now), signal_url, context (text for the LLM), contacts (optional).
 """
 import html
+import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+import db
 import llm
 
 http = httpx.Client(
@@ -260,47 +262,87 @@ def producthunt(profile, log):
 
 # --- Hiring posts found by web search (LinkedIn, X, Reddit) -> LLM extraction ---------------
 
-def _post_leads(results, source, log):
-    """Turn search results that are hiring posts into leads, keeping only remote roles open to India."""
-    out = llm.chat_json(
-        "These are search results for social posts about hiring. Extract only posts where a specific startup or "
-        "small company is hiring developer INTERNS for REMOTE work. Skip full-time-only roles, unpaid roles, on-site or "
-        "hybrid roles, remote roles limited to countries other than India, job aggregators, staffing agencies, "
-        "courses and posts by job seekers. Use only what the text says; leave a field empty if absent. "
-        'Return JSON: {"items":[{"i":<result number>,"company":"<name>","role":"<role>",'
-        '"poster":"<person who posted>","poster_title":"<their title if stated>","email":"<email in the text>","stipend":"<stipend if stated>"}]}',
-        "\n".join(f'{i}. {r["title"]} :: {r["snippet"]}' for i, r in enumerate(results)),
-        max_tokens=2500, log=log,
-    )
+POST_PROMPT = (
+    "These are social posts about hiring. Extract only posts where a specific startup or small company is hiring "
+    "developer INTERNS for REMOTE work. Skip full-time-only roles, unpaid roles, on-site or hybrid roles, remote roles "
+    "limited to countries other than India, job aggregators, staffing agencies, courses and posts by job seekers. "
+    "Use only what the text says; leave a field empty if absent. The company is the one hiring, not the poster's "
+    "previous employer. "
+    "Skip posts that do not name the hiring company. "
+    'Return JSON: {"items":[{"i":<post number>,"company":"<name>","role":"<role>",'
+    '"poster":"<person who posted>","poster_title":"<their title if stated>","email":"<email to apply to, copied '
+    'exactly>","stipend":"<stipend if stated>"}]}')
+
+
+def _post_leads(results, source, log, batch=10):
+    """Turn hiring posts into leads, keeping only remote intern roles open to India. A result may carry 'author'
+    and the full post text in 'snippet'; long posts go a few at a time to stay inside Groq's per-minute limit."""
     leads = []
-    for it in out.get("items", []):
-        try:
-            r = results[int(it["i"])]
-        except (KeyError, ValueError, IndexError, TypeError):
-            continue
-        name = str(it.get("company", "")).strip()
-        if not name:
-            continue
-        if str(it.get("poster") or "").strip().lower() in {"unknown", "n/a", "none", "-"}:
-            it["poster"] = ""
-        text = f'{r["title"]} {r["snippet"]}'
-        email = next(iter(EMAIL_RE.findall(str(it.get("email") or ""))), "")
-        if email.lower() not in text.lower():
-            email = ""  # never trust an email the model did not copy from the text
-        edomain = email.split("@")[1].lower() if email else ""
-        domain = edomain if edomain and edomain not in FREEMAIL else resolve_domain(name)
-        leads.append({
-            "name": name, "domain": domain, "website": f"https://{domain}" if domain else None,
-            "description": None, "location": "Remote", "team_size": None,
-            "source": source, "signal": f'Remote internship post: {it.get("role") or "developer intern"}',
-            "signal_url": r["url"], "stipend": it.get("stipend") or "",
-            "context": text[:1500],
-            # the poster is the best person to write to; without an email in the post, contacts.find guesses one
-            "contacts": [{"name": it.get("poster") or "", "title": it.get("poster_title") or "Posted the internship",
-                          "email": email, "conf": "found" if email else "guess", "src": "post"}]
-            if email or it.get("poster") else [],
-        })
+    for start in range(0, len(results), batch):
+        chunk = results[start:start + batch]
+        out = llm.chat_json(POST_PROMPT, "\n\n".join(
+            f'{i}. {"Posted by " + r["author"] + ": " if r.get("author") else ""}{r["title"]} :: {r["snippet"]}'
+            for i, r in enumerate(chunk)), max_tokens=2500, log=log)
+        for it in out.get("items", []):
+            try:
+                r = chunk[int(it["i"])]
+            except (KeyError, ValueError, IndexError, TypeError):
+                continue
+            lead = _post_lead(it, r, source)
+            if lead:
+                leads.append(lead)
     return leads
+
+
+GENERIC_COMPANY_RE = re.compile(r"^(unknown|confidential|stealth|n/?a|none|undisclosed)( (company|startup|client))?$|^(a|an|leading|our|top|"
+                                r"reputed|well[- ]known)\b.*\b(company|startup|firm|client|organi[sz]ation)\b", re.I)
+
+
+ORG_WORDS = {"jobs", "job", "internship", "internships", "intern", "interns", "hiring", "careers", "career", "remote",
+             "solutions", "technologies", "technology", "tech", "pvt", "ltd", "limited", "llc", "inc", "labs", "hub",
+             "network", "community", "global", "official", "team", "services", "software", "group", "india", "usa",
+             "updates", "alerts", "opportunities", "freshers", "academy", "consulting", "systems", "digital", "ai"}
+
+
+def is_person(poster, company):
+    """'Abinash Panda' -> True; 'RemoteWoo', 'USA Tech Jobs & Internships', or the company's own page -> False."""
+    words = re.findall(r"[^\W\d_]+\.?", poster)
+    core, who = re.sub(r"[^a-z0-9]", "", company.lower()), re.sub(r"[^a-z0-9]", "", poster.lower())
+    return 2 <= len(words) <= 4 and not any(w.lower().strip(".") in ORG_WORDS for w in words) \
+        and not (core and (core in who or who in core))
+
+
+def _post_lead(it, r, source):
+    name = str(it.get("company", "")).strip()
+    if not name:
+        return None
+    poster = str(it.get("poster") or "").strip()
+    if poster.lower() in {"unknown", "n/a", "none", "-"}:
+        poster = ""
+    poster = poster or r.get("author") or ""
+    if GENERIC_COMPANY_RE.search(name):
+        return None
+    if not is_person(poster, name):
+        poster = ""  # a jobs page or the company's own page: there is no person to write to
+    text = f'{r["title"]} {r["snippet"]}'
+    in_text = [e.strip(".") for e in EMAIL_RE.findall(text)]
+    email = next(iter(EMAIL_RE.findall(str(it.get("email") or ""))), "")
+    if email.lower() not in text.lower():
+        email = ""  # never trust an email the model did not copy from the text
+    email = email or next(iter(in_text), "")  # the model missed it: take the first address in the post
+    edomain = email.split("@")[1].lower() if email else ""
+    domain = edomain if edomain and edomain not in FREEMAIL else resolve_domain(name)
+    return {
+        "name": name, "domain": domain, "website": f"https://{domain}" if domain else None,
+        "description": None, "location": "Remote", "team_size": None,
+        "source": source, "signal": f'Remote internship post: {it.get("role") or "developer intern"}',
+        "signal_url": r["url"], "stipend": it.get("stipend") or "",
+        "context": text[:1500],
+        # the poster is the best person to write to; without an email in the post, contacts.find finds one
+        "contacts": [{"name": poster, "title": it.get("poster_title") or "Posted the internship",
+                      "email": email, "conf": "found" if email else "guess", "src": "post"}]
+        if email or poster else [],
+    }
 
 
 def _search_all(queries, log):
@@ -314,15 +356,88 @@ def _search_all(queries, log):
 
 
 def social(profile, log):
-    """LinkedIn and X posts about remote developer internships."""
-    roles = (profile.get("target_roles") or ["software engineer"])[:3]
-    queries = ['site:linkedin.com/posts "hiring" "remote" intern (backend OR "software engineer" OR developer) stipend',
-               'site:linkedin.com/posts "we are hiring" "remote internship" (developer OR engineering)',
-               'site:linkedin.com/posts startup hiring "intern" remote (backend OR "full stack") "DM" OR "email"']
-    queries += [f'site:linkedin.com/posts "hiring" "remote" "{r}" intern' for r in roles[:2]]
-    queries.append('(site:x.com OR site:twitter.com) "hiring" remote intern (backend OR engineer) startup')
+    """X / Twitter posts about remote developer internships (LinkedIn has its own source)."""
+    queries = ['(site:x.com OR site:twitter.com) "hiring" remote intern (backend OR engineer) startup',
+               '(site:x.com OR site:twitter.com) "we are hiring" "intern" remote developer stipend']
     results = _search_all(queries, log)
     return _post_leads(results, "social", log) if results else []
+
+
+# --- LinkedIn posts: Google finds them, the public post page gives the full text ----------
+
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0 Safari/537.36"}
+POST_INTERN_RE = re.compile(r"\bintern(ship)?s?\b", re.I)
+POST_REMOTE_RE = re.compile(r"remote|work from home|\bwfh\b|work-from-home|anywhere", re.I)
+
+
+def linkedin_post(url):
+    """Author, full text and age in days of a public LinkedIn post, from its JSON-LD. None if unreadable."""
+    try:
+        page = http.get(url, headers=UA, timeout=15).text
+    except Exception:
+        return None
+    for m in re.finditer(r'<script type="application/ld\+json">(.*?)</script>', page, re.S):
+        try:
+            d = json.loads(m.group(1))
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("@type") == "SocialMediaPosting":
+            author = d.get("author") or {}
+            published = (d.get("datePublished") or "")[:10]
+            age = 0
+            if published:
+                import datetime
+                age = (datetime.date.today() - datetime.date.fromisoformat(published)).days
+            return {"author": author.get("name", "") if isinstance(author, dict) else "",
+                    "text": html.unescape(d.get("articleBody") or d.get("text") or ""), "age": age}
+    return None
+
+
+def linkedin(profile, log):
+    """LinkedIn posts by founders, engineers and recruiters hiring remote developer interns. Every post is read in
+    full, so stipend, role and any email to apply to come from the whole post, not Google's two-line snippet."""
+    roles = [r for r in (profile.get("target_roles") or []) if r][:3]
+    stacks = ["react", "node", "python", "django", "\"spring boot\"", "\"full stack\"", "backend", "AI OR ML"]
+    queries = ['site:linkedin.com/posts "hiring" intern remote stipend',
+               'site:linkedin.com/posts "hiring" "remote" intern (backend OR "software engineer" OR developer)',
+               'site:linkedin.com/posts "looking for" interns remote stipend developer',
+               'site:linkedin.com/posts "internship" "work from home" stipend developer',
+               'site:linkedin.com/posts "paid internship" remote developer',
+               'site:linkedin.com/posts "hiring interns" startup remote',
+               'site:linkedin.com/posts intern remote ("send your resume" OR "share your resume" OR "drop your resume")',
+               'site:linkedin.com/posts "remote internship" "apply" developer',
+               'site:linkedin.com/posts "we are hiring" intern remote "@" email']
+    queries += [f'site:linkedin.com/posts "hiring" intern remote {s}' for s in stacks]
+    queries += [f'site:linkedin.com/posts "hiring" "{r}" intern remote' for r in roles]
+    if not os.getenv("SERPER_API_KEY"):
+        log("  Note: without SERPER_API_KEY this uses free search, which usually returns nothing.")
+    found = {}
+    for q in queries:
+        for r in search(q, 10, recent=True):
+            if "linkedin.com/posts/" in r["url"]:
+                found.setdefault(r["url"].split("?")[0], r)
+    seen = {row["signal_url"] for row in db.leads("source='linkedin'")}
+    urls = [u for u in found if u not in seen]
+    log(f"  {len(found)} LinkedIn posts found, {len(urls)} not seen before; reading them")
+    with ThreadPoolExecutor(6) as pool:
+        posts = list(pool.map(linkedin_post, urls))
+    results, skipped = [], {"unreadable": 0, "older than 45 days": 0, "not a remote internship": 0}
+    for url, post in zip(urls, posts):
+        if not post or not post["text"]:
+            skipped["unreadable"] += 1
+            post = {"author": "", "text": found[url]["snippet"], "age": 0}  # fall back to Google's snippet
+        if post["age"] > 45:
+            skipped["older than 45 days"] += 1
+            continue
+        if not (POST_INTERN_RE.search(post["text"]) and POST_REMOTE_RE.search(post["text"])):
+            skipped["not a remote internship"] += 1
+            continue
+        results.append({"url": url, "title": found[url]["title"], "author": post["author"],
+                        "snippet": re.sub(r"\s+", " ", post["text"])[:1400]})
+    log("  " + ", ".join(f"{n} {why}" for why, n in skipped.items() if n) if any(skipped.values()) else "  all readable")
+    results = results[:60]
+    return _post_leads(results, "linkedin", log, batch=6) if results else []
 
 
 def reddit(profile, log):

@@ -296,8 +296,8 @@ ANTLER_SOFTWARE_RE = re.compile(r"software|saas|ai|fintech|developer|data|infras
 
 
 def antler(profile, log):
-    """Antler's portfolio: pre-seed and seed startups (small teams). India and US first, recent cohorts first."""
-    page = BeautifulSoup(http.get("https://www.antler.co/portfolio?location=india", timeout=40).text, "html.parser")
+    """Antler's portfolio, every country: pre-seed and seed startups (small teams), best skill match and newest first."""
+    page = BeautifulSoup(http.get("https://www.antler.co/portfolio", timeout=40).text, "html.parser")
     ranked = []
     for card in page.select("article.company_wrap"):
         link = card.select_one("a.company_visual[href^=http]")
@@ -308,8 +308,7 @@ def antler(profile, log):
         if not link or not name or year < 2023 or stage not in {"Pre-Seed", "Seed", ""} \
                 or not ANTLER_SOFTWARE_RE.search(f"{sectors} {desc}"):
             continue
-        score = keyword_hits(f"{desc} {sectors}", profile) + (3 if country == "India" else 2 if country == "US" else 0) \
-            + (year - 2023)
+        score = keyword_hits(f"{desc} {sectors}", profile) + (year - 2023)
         ranked.append((score, {
             "name": name, "domain": domain_of(link["href"]), "website": link["href"], "description": desc,
             "location": country, "team_size": None, "source": "antler",
@@ -324,7 +323,7 @@ def antler(profile, log):
 def _sources():
     import sources
     return {"internshala": internshala, "unstop": unstop, "wellfound": wellfound, "cutshort": cutshort,
-            "careers": ats_interns, "social": sources.social, "reddit": sources.reddit, "hn": sources.hn,
+            "careers": ats_interns, "linkedin": sources.linkedin, "social": sources.social, "reddit": sources.reddit, "hn": sources.hn,
             "yc": lambda profile, log: sources.yc(profile, log, max_team()), "antler": antler,
             "producthunt": sources.producthunt}
 

@@ -23,7 +23,7 @@ read or edit its email, switch recipient if needed, and press **Save to Gmail dr
 
 | Step | What happens | Groq use |
 |---|---|---|
-| Find new startups | Pulls candidates from the sources below, keeps ones not seen before | 1 small call each for social and Reddit posts |
+| Find new startups | Pulls candidates from the sources below (companies in any country, as long as the remote role is open to India), keeps ones not seen before | a few calls for LinkedIn, X and Reddit posts |
 | Score fit | Rates each company 0-100 against your profile, 8 companies per call | fast model |
 | Find who to email | Post author, website emails, YC founders, LinkedIn people; the AI picks the most relevant one | fast model, 1 small call each |
 | Write the emails | One 70-110 word email per company | smart model, about 2K tokens each |
@@ -42,13 +42,17 @@ Internship listings (each is a real open role):
 - **wellfound**: Wellfound startup intern roles marked remote (found through Google, details from the page)
 - **cutshort**: Cutshort "Remote only" startup internships (through Google)
 - **careers**: intern roles on startups' own Ashby / Lever / Greenhouse boards that are remote and open to India
-- **social**: LinkedIn and X posts hiring remote developer interns (the post author becomes the recipient)
+- **linkedin**: LinkedIn posts hiring remote developer interns, found through Google (about 20 searches, last month only)
+  and read in full from the public post page: the stipend, role and any email to apply to come from the whole post.
+  The person who posted becomes the recipient; job-board reposts and company pages have no person, so the usual
+  contact search runs. Posts already seen are skipped.
+- **social**: X / Twitter posts hiring remote developer interns
 - **reddit**: r/developersIndia, r/forhire, r/startups and r/internships posts
 - **hn**: Hacker News "Who is hiring?" posts that are remote and mention interns
 
 Startups to cold-email (may have no posted internship):
 - **yc**: Y Combinator companies flagged as hiring, fully remote, within the size limit
-- **antler**: Antler-backed pre-seed and seed startups from 2023 on, India and US first
+- **antler**: Antler-backed pre-seed and seed startups from 2023 on, any country, best skill match first
 - **producthunt**: tech products launched in the last 7 days (needs `PRODUCT_HUNT_TOKEN`)
 
 Google-based sources need `SERPER_API_KEY`.
